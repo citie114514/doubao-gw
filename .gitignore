@@ -1,0 +1,28 @@
+# 凭据与状态：绝不提交
+data/
+config/
+.env
+.env.local
+*.log
+
+# Python
+__pycache__/
+*.py[cod]
+*.egg-info/
+.venv/
+venv/
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+
+# 逆向探针产出的中间文件
+probe/__pycache__/
+docs/*.png
+screenshot*.png
+
+# 编辑器 / 系统
+.vscode/
+.idea/
+*.swp
+.DS_Store
+Thumbs.db

@@ -1,0 +1,62 @@
+# 豆包工作模式逆向网关 —— docker compose
+#
+# 快速开始：
+#   1. cp .env.example .env         # 填 API key 等
+#   2. docker compose up -d
+#   3. 打开 http://127.0.0.1:9090/health
+#
+# 首次需要导入凭据（容器里没有豆包客户端，必须从宿主机采集后拷入）：
+#   python -m doubao_gw.identity --save       # 在宿主机跑，生成 data/accounts.json
+#   然后 docker compose restart                # 挂载目录里的凭据会被自动加载
+#
+# arm64 / amd64 同一份 compose：镜像按平台自动选择，无需改配置。
+
+services:
+  doubao-gw:
+    image: ghcr.io/citie114514/doubao-gw:latest
+    # 想本地构建就打开下面两行（buildx 会自动按当前平台构建）
+    build:
+      context: .
+      dockerfile: Dockerfile
+    container_name: doubao-gw
+    restart: unless-stopped
+    ports:
+      - "${DOUBAO_PUBLISH:-127.0.0.1:9090}:9090"
+    environment:
+      TZ: ${TZ:-Asia/Shanghai}
+      DOUBAO_HOST: 0.0.0.0
+      DOUBAO_PORT: 9090
+      # 认证：留空=不鉴权；any=接受任意非空；或填固定 key
+      DOUBAO_API_KEY: ${DOUBAO_API_KEY:-}
+      DOUBAO_DEFAULT_MODEL: ${DOUBAO_DEFAULT_MODEL:-}
+      # 提示词：passthrough / append / custom / drop
+      DOUBAO_PROMPT_MODE: ${DOUBAO_PROMPT_MODE:-passthrough}
+      DOUBAO_PROMPT_FILE: ${DOUBAO_PROMPT_FILE:-}
+      # 临时会话：1=豆包客户端内不留对话
+      DOUBAO_EPHEMERAL: ${DOUBAO_EPHEMERAL:-1}
+      # 定时签到
+      DOUBAO_CHECKIN: ${DOUBAO_CHECKIN:-1}
+      DOUBAO_CHECKIN_HOURS: ${DOUBAO_CHECKIN_HOURS:-9}
+      DOUBAO_CHECKIN_SCENE: ${DOUBAO_CHECKIN_SCENE:-pc_incentive_task_mvp_v3}
+      # 节流
+      DOUBAO_MIN_INTERVAL: ${DOUBAO_MIN_INTERVAL:-1.0}
+      # admin 仅回环（容器内 127.0.0.1 即容器自己，外部访问会被拒）
+      DOUBAO_ADMIN_LOOPBACK_ONLY: ${DOUBAO_ADMIN_LOOPBACK_ONLY:-0}
+    volumes:
+      # 凭据 + 模型缓存 + 签到状态（必须持久化）
+      - ./data:/app/data
+      # 可选：自定义提示词
+      - ./config:/app/config
+    healthcheck:
+      test: ["CMD", "curl", "-fsS", "http://127.0.0.1:9090/health"]
+      interval: 30s
+      timeout: 5s
+      start_period: 20s
+      retries: 3
+    # 长回答 / 流式输出：不要过早掐断
+    stop_grace_period: 20s
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "3"

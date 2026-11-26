@@ -1,0 +1,808 @@
+# -*- coding: utf-8 -*-
+"""OpenAI / Anthropic 三协议兼容 HTTP 服务（纯标准库，零 Web 框架依赖）。
+
+端点：
+  GET  /health
+  GET  /v1/models
+  POST /v1/chat/completions        OpenAI Chat Completions
+  POST /v1/responses               OpenAI Responses（Codex 直连）
+  POST /v1/messages                Anthropic Messages（Claude Code 直连）
+  POST /v1/messages/count_tokens   Anthropic token 估算
+  GET  /admin/status               号池 + 配置
+  GET  /admin/logs                 最近请求
+  POST /admin/checkin              手动签到
+  GET  /admin/checkin              签到状态
+  POST /admin/accounts/refresh     从客户端重新采集凭据
+  POST /admin/accounts             手动注入账号
+  DELETE /admin/accounts?name=     移除账号
+  POST /admin/limits/reset         清冷却
+
+三个端点共用同一条 chat 管道（选号 / 粘性 / 熔断 / 节流 / 用量全部继承），
+差别只在入站解析与出站翻译（见 adapters.py）。
+"""
+from __future__ import annotations
+
+import json
+import os
+import sys
+import threading
+import time
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from typing import Any
+from urllib.parse import parse_qs, urlparse
+
+from . import adapters as A
+from .checkin import (
+    DEFAULT_SCENE, CheckinScheduler, CheckinClient, load_state, record_result,
+)
+from .client import Account, DoubaoError
+from .ephemeral import EphemeralCleaner, PromptConfig, build_text
+from .identity import collect, load as load_identity, save as save_identity
+from .pool import Pool
+from .models import CATALOG
+from .protocol import canonical
+
+API_KEY = os.environ.get("DOUBAO_API_KEY", "")
+HOST = os.environ.get("DOUBAO_HOST", "127.0.0.1")
+PORT = int(os.environ.get("DOUBAO_PORT", "9090"))
+DEFAULT_MODEL = os.environ.get("DOUBAO_DEFAULT_MODEL", "deepseek-v4-flash")
+
+# 提示词模式：passthrough（默认，透传客户端 system）/ append / custom / drop
+PROMPT_MODE = os.environ.get("DOUBAO_PROMPT_MODE", "passthrough")
+PROMPT_FILE = os.environ.get("DOUBAO_PROMPT_FILE", "")
+
+# 临时会话：True = 每轮用完删除豆包侧会话（客户端内无痕迹）
+EPHEMERAL = os.environ.get("DOUBAO_EPHEMERAL", "1") != "0"
+
+# 签到：默认每天 9 点
+CHECKIN_ENABLED = os.environ.get("DOUBAO_CHECKIN", "1") != "0"
+CHECKIN_HOURS = [int(x) for x in
+                 os.environ.get("DOUBAO_CHECKIN_HOURS", "9").split(",") if x.strip()]
+CHECKIN_SCENE = os.environ.get("DOUBAO_CHECKIN_SCENE", DEFAULT_SCENE)
+
+ADMIN_LOOPBACK_ONLY = os.environ.get("DOUBAO_ADMIN_LOOPBACK_ONLY", "1") != "0"
+
+STARTED = time.time()
+REQUEST_LOG: list[dict[str, Any]] = []
+LOG_LOCK = threading.Lock()
+
+PROMPT_CFG = PromptConfig(mode=PROMPT_MODE, custom_file=PROMPT_FILE)
+
+
+def log_request(entry: dict[str, Any]) -> None:
+    with LOG_LOCK:
+        REQUEST_LOG.append(entry)
+        if len(REQUEST_LOG) > 200:
+            del REQUEST_LOG[: len(REQUEST_LOG) - 200]
+
+
+def is_deep(model: str, body: dict[str, Any]) -> bool:
+    m = (model or "").lower()
+    if any(k in m for k in ("think", "expert", "reason")):
+        return True
+    for k in ("reasoning_effort", "thinking", "enable_thinking"):
+        v = body.get(k)
+        if isinstance(v, bool) and v:
+            return True
+        if isinstance(v, str) and v.lower() in ("high", "deep", "medium", "true", "1"):
+            return True
+    return False
+
+
+# ---------------------------------------------------------------- Handler
+
+
+class Handler(BaseHTTPRequestHandler):
+    server_version = "doubao-gw/2.0"
+    protocol_version = "HTTP/1.1"
+
+    # -------------------------------------------------- 工具
+
+    def _json(self, obj: Any, status: int = 200) -> None:
+        raw = json.dumps(obj, ensure_ascii=False).encode("utf-8")
+        self.send_response(status)
+        self.send_header("Content-Type", "application/json; charset=utf-8")
+        self.send_header("Content-Length", str(len(raw)))
+        self.send_header("Access-Control-Allow-Origin", "*")
+        self.end_headers()
+        self.wfile.write(raw)
+
+    def _err_openai(self, msg: str, status: int = 400,
+                    code: str = "invalid_request_error") -> None:
+        self._json({"error": {"message": msg, "type": code, "code": code}}, status)
+
+    def _err_anthropic(self, msg: str, status: int = 400,
+                       err_type: str = "invalid_request_error") -> None:
+        self._json(A.anthropic_error(msg, err_type), status)
+
+    def _body(self) -> dict[str, Any]:
+        n = int(self.headers.get("Content-Length") or 0)
+        if n <= 0:
+            return {}
+        try:
+            return json.loads(self.rfile.read(n).decode("utf-8"))
+        except Exception:
+            return {}
+
+    def _auth_ok(self) -> bool:
+        if not API_KEY:
+            return True
+        h = self.headers.get("Authorization") or ""
+        token = h[7:].strip() if h.lower().startswith("bearer ") else ""
+        # Anthropic SDK 标准走 x-api-key
+        if not token:
+            token = (self.headers.get("x-api-key") or "").strip()
+        if API_KEY == "any":
+            return bool(token)
+        return token == API_KEY
+
+    def _is_loopback(self) -> bool:
+        return self.client_address[0] in ("127.0.0.1", "::1", "localhost")
+
+    def _wants_anthropic(self) -> bool:
+        """双协议共享端点（/v1/models）按 anthropic-version 头切形状。"""
+        return bool(self.headers.get("anthropic-version"))
+
+    def log_message(self, fmt: str, *args) -> None:
+        sys.stderr.write(f"[{time.strftime('%H:%M:%S')}] {self.address_string()} {fmt % args}\n")
+
+    # -------------------------------------------------- 路由
+
+    def do_OPTIONS(self) -> None:
+        self.send_response(204)
+        self.send_header("Access-Control-Allow-Origin", "*")
+        self.send_header("Access-Control-Allow-Headers",
+                         "authorization, x-api-key, anthropic-version, content-type")
+        self.send_header("Access-Control-Allow-Methods", "GET, POST, DELETE, OPTIONS")
+        self.send_header("Content-Length", "0")
+        self.end_headers()
+
+    def do_GET(self) -> None:
+        u = urlparse(self.path)
+        p = u.path.rstrip("/") or "/"
+
+        if p in ("/health", "/healthz"):
+            pool = self.server.pool  # type: ignore[attr-defined]
+            return self._json({
+                "status": "ok",
+                "uptime": int(time.time() - STARTED),
+                "accounts": len(pool),
+                "models": len(CATALOG),
+                "prompt_mode": PROMPT_CFG.mode,
+                "ephemeral": EPHEMERAL,
+                "checkin": CHECKIN_ENABLED,
+            })
+
+        if p == "/v1/models":
+            if not self._auth_ok():
+                if self._wants_anthropic():
+                    return self._err_anthropic("invalid api key", 401, "authentication_error")
+                return self._err_openai("invalid api key", 401, "authentication_error")
+            return self._models()
+
+        if p == "/admin/status":
+            return self._admin_status()
+        if p == "/admin/logs":
+            return self._admin_logs()
+        if p == "/admin/checkin":
+            return self._admin_checkin_status()
+
+        if p == "/":
+            return self._json({"service": "doubao-gw", "version": "2.0",
+                               "endpoints": [
+                                   "/health", "/v1/models",
+                                   "/v1/chat/completions", "/v1/responses",
+                                   "/v1/messages", "/v1/messages/count_tokens",
+                                   "/admin/status", "/admin/logs",
+                                   "/admin/checkin",
+                               ]})
+        return self._err_openai("not found", 404, "not_found")
+
+    def do_POST(self) -> None:
+        u = urlparse(self.path)
+        p = u.path.rstrip("/")
+
+        if p == "/v1/chat/completions":
+            return self._handle_chat()
+        if p == "/v1/responses":
+            return self._handle_responses()
+        if p == "/v1/messages":
+            return self._handle_messages()
+        if p == "/v1/messages/count_tokens":
+            return self._handle_count_tokens()
+
+        if p == "/admin/checkin":
+            return self._admin_checkin_run()
+        if p == "/admin/models/refresh":
+            return self._admin_models_refresh()
+        if p == "/admin/accounts/refresh":
+            return self._admin_refresh()
+        if p == "/admin/accounts":
+            return self._admin_add()
+        if p == "/admin/accounts/disable":
+            return self._admin_disable()
+        if p == "/admin/limits/reset":
+            return self._admin_reset_limits()
+        return self._err_openai("not found", 404, "not_found")
+
+    def do_DELETE(self) -> None:
+        u = urlparse(self.path)
+        if u.path.rstrip("/") == "/admin/accounts":
+            if not self._admin_guard():
+                return
+            name = (parse_qs(u.query).get("name") or [""])[0]
+            pool = self.server.pool  # type: ignore[attr-defined]
+            ok = pool.remove(name)
+            pool.save()
+            return self._json({"removed": ok, "name": name})
+        return self._err_openai("not found", 404, "not_found")
+
+    # -------------------------------------------------- 模型
+
+    def _models(self) -> None:
+        """返回客户端工作模式里真实可选的模型（动态发现，与客户端一致）。"""
+        if self._wants_anthropic():
+            data = [{
+                "id": e.name, "type": "model", "display_name": e.name,
+                "created_at": 0,
+            } for e in CATALOG.entries]
+            return self._json({
+                "data": data, "has_more": False,
+                "first_id": data[0]["id"] if data else None,
+                "last_id": data[-1]["id"] if data else None,
+            })
+        data = CATALOG.public_list()
+        # 思考模式别名（同一模型，只是 reasoning_effort 不同）
+        for e in CATALOG.entries:
+            data.append({
+                "id": e.name + "-think", "object": "model", "created": 0,
+                "owned_by": "doubao", "context_length": e.window,
+                "display_name": e.name + " (深度思考)",
+                "slug": e.slug + "-think", "memory_profile": e.memory_profile,
+                "tags": e.tags,
+            })
+        return self._json({
+            "object": "list",
+            "data": data,
+            "catalog": {"source": CATALOG.source, "count": len(CATALOG)},
+        })
+
+    # -------------------------------------------------- 管理
+
+    def _admin_guard(self) -> bool:
+        if ADMIN_LOOPBACK_ONLY and not self._is_loopback():
+            self._err_openai("admin 仅允许回环访问", 403, "forbidden")
+            return False
+        return True
+
+    def _admin_status(self) -> None:
+        if not self._admin_guard():
+            return
+        pool = self.server.pool  # type: ignore[attr-defined]
+        state = load_state()
+        return self._json({
+            "uptime": int(time.time() - STARTED),
+            "pool": pool.status(),
+            "config": {
+                "prompt_mode": PROMPT_CFG.mode,
+                "ephemeral": EPHEMERAL,
+                "checkin_enabled": CHECKIN_ENABLED,
+                "checkin_hours": CHECKIN_HOURS,
+                "checkin_scene": CHECKIN_SCENE,
+            },
+            "checkin_state": state,
+            "models": CATALOG.status(),
+        })
+
+    def _admin_logs(self) -> None:
+        if not self._admin_guard():
+            return
+        with LOG_LOCK:
+            logs = list(REQUEST_LOG[-100:])
+        cleaner = getattr(self.server, "cleaner", None)  # type: ignore[attr-defined]
+        return self._json({
+            "logs": logs,
+            "ephemeral": cleaner.log[-50:] if cleaner else [],
+        })
+
+    def _admin_checkin_status(self) -> None:
+        if not self._admin_guard():
+            return
+        pool = self.server.pool  # type: ignore[attr-defined]
+        out = []
+        for acct in pool.accounts:
+            try:
+                c = CheckinClient(acct.identity)
+                today = c.records_today()
+                q = c.quota()
+                out.append({
+                    "account": acct.name,
+                    "signed_today": bool(today),
+                    "today_reward": sum(r.amount for r in today),
+                    "today_time": today[0].when.strftime("%H:%M:%S") if today else "",
+                    "subscription": q.subscription,
+                    "incentive_used_percent": q.incentive_used_percent,
+                })
+            except Exception as e:
+                out.append({"account": acct.name, "error": str(e)[:160]})
+        return self._json({"accounts": out, "state": load_state()})
+
+    def _admin_checkin_run(self) -> None:
+        if not self._admin_guard():
+            return
+        body = self._body()
+        pool = self.server.pool  # type: ignore[attr-defined]
+        names = body.get("names") or None
+        scene = body.get("scene") or CHECKIN_SCENE
+        results = []
+        for acct in pool.accounts:
+            if names and acct.name not in names:
+                continue
+            try:
+                c = CheckinClient(acct.identity)
+                res = c.checkin(scene)
+                res.account = acct.name
+                record_result(res)
+                results.append(res.to_dict())
+            except Exception as e:
+                results.append({"account": acct.name, "status": "failed",
+                                "ok": False, "message": str(e)[:200]})
+        ok = sum(1 for r in results if r.get("ok"))
+        return self._json({"ok": ok == len(results) and bool(results),
+                           "results": results})
+
+    def _admin_refresh(self) -> None:
+        if not self._admin_guard():
+            return
+        body = self._body()
+        port = int(body.get("port") or 30813)
+        name = body.get("name") or "default"
+        pool = self.server.pool  # type: ignore[attr-defined]
+        try:
+            ident = collect(port)
+        except Exception as e:
+            return self._err_openai(f"采集失败: {e}", 502, "collect_error")
+        old = pool.get(name)
+        from .protocol import Workspace
+        pool.add(Account(name=name, identity=ident,
+                         workspace=old.workspace if old else Workspace()))
+        save_identity(ident)
+        pool.save()
+        return self._json({"ok": True, "name": name,
+                           "device_id": ident.device_id,
+                           "cookies": len(ident.cookies)})
+
+    def _admin_add(self) -> None:
+        if not self._admin_guard():
+            return
+        body = self._body()
+        cookies = body.get("cookies") or {}
+        device_id = str(body.get("device_id") or "")
+        if isinstance(cookies, str):
+            cookies = {k.strip(): v.strip()
+                       for k, v in (p.split("=", 1) for p in cookies.split(";") if "=" in p)}
+        if not cookies or not device_id:
+            return self._err_openai("需要 cookies 与 device_id", 400)
+        from .protocol import Identity
+        pool = self.server.pool  # type: ignore[attr-defined]
+        pool.add(Account(name=body.get("name") or "default",
+                         identity=Identity(cookies=cookies, device_id=device_id,
+                                           web_id=str(body.get("web_id") or ""))))
+        pool.save()
+        return self._json({"ok": True, "accounts": len(pool)})
+
+    def _admin_disable(self) -> None:
+        if not self._admin_guard():
+            return
+        body = self._body()
+        pool = self.server.pool  # type: ignore[attr-defined]
+        a = pool.get(body.get("name") or "")
+        if not a:
+            return self._err_openai("账号不存在", 404)
+        a.disabled = bool(body.get("disabled", True))
+        if not a.disabled:
+            a.failures = 0
+            a.cooldown_until = 0.0
+            pool.reset_limits(a.name)
+        pool.save()
+        return self._json({"ok": True, "name": a.name, "disabled": a.disabled})
+
+    def _admin_reset_limits(self) -> None:
+        if not self._admin_guard():
+            return
+        body = self._body()
+        pool = self.server.pool  # type: ignore[attr-defined]
+        n = pool.reset_limits(body.get("name") or "")
+        return self._json({"ok": True, "reset": n, "pool": pool.status()})
+
+    def _admin_models_refresh(self) -> None:
+        """从豆包客户端重新发现工作模式模型目录（与客户端保持一致）。"""
+        if not self._admin_guard():
+            return
+        body = self._body()
+        port = int(body.get("port") or 30813)
+        ok, msg = CATALOG.refresh(port)
+        return self._json({
+            "ok": ok,
+            "message": msg,
+            "catalog": CATALOG.status(),
+        }, 200 if ok else 502)
+
+    # -------------------------------------------------- 三协议入口
+
+    def _check_ready(self, anthropic: bool = False) -> bool:
+        if not self._auth_ok():
+            if anthropic:
+                self._err_anthropic("invalid api key", 401, "authentication_error")
+            else:
+                self._err_openai("invalid api key", 401, "authentication_error")
+            return False
+        pool = self.server.pool  # type: ignore[attr-defined]
+        if len(pool) == 0:
+            msg = ("号池为空：请先运行 `python -m doubao_gw.identity --save` 采集凭据")
+            if anthropic:
+                self._err_anthropic(msg, 503, "overloaded_error")
+            else:
+                self._err_openai(msg, 503, "no_account")
+            return False
+        return True
+
+    def _handle_chat(self) -> None:
+        if not self._check_ready():
+            return
+        body = self._body()
+        req = A.parse_openai_chat(body)
+        if not (req.text or "").strip() and not req.history:
+            return self._err_openai("messages 不能为空")
+        return self._run(req, "openai-chat", body)
+
+    def _handle_responses(self) -> None:
+        if not self._check_ready():
+            return
+        body = self._body()
+        req = A.parse_openai_responses(body)
+        if not (req.text or "").strip() and not req.history:
+            return self._err_openai("input 不能为空")
+        return self._run(req, "openai-responses", body)
+
+    def _handle_messages(self) -> None:
+        if not self._check_ready(anthropic=True):
+            return
+        body = self._body()
+        req = A.parse_anthropic(body)
+        if not (req.text or "").strip() and not req.history:
+            return self._err_anthropic("messages 不能为空")
+        if not req.max_tokens:
+            # Anthropic 协议 max_tokens 必填；缺省给个合理值
+            req.max_tokens = 4096
+        return self._run(req, "anthropic", body)
+
+    def _handle_count_tokens(self) -> None:
+        if not self._auth_ok():
+            return self._err_anthropic("invalid api key", 401, "authentication_error")
+        body = self._body()
+        req = A.parse_anthropic(body)
+        text = (req.system or "") + (req.text or "") + "".join(
+            h.get("content", "") for h in req.history)
+        return self._json({"input_tokens": max(1, int(len(text) / 1.7))})
+
+    # -------------------------------------------------- 统一管道
+
+    def _run(self, req: A.ChatRequest, proto: str, body: dict[str, Any]) -> None:
+        pool = self.server.pool  # type: ignore[attr-defined]
+        anthropic = proto == "anthropic"
+
+        model_req = req.model or DEFAULT_MODEL
+        model = canonical(model_req.replace("-think", "").replace("-expert", ""))
+        req.deep = req.deep or is_deep(model_req, body)
+
+        # system 透传 + 历史压缩
+        text = build_text(req, PROMPT_CFG, EPHEMERAL)
+        if not text.strip():
+            if anthropic:
+                return self._err_anthropic("输入为空")
+            return self._err_openai("输入为空")
+
+        conv_in = "" if EPHEMERAL else req.conversation_id
+        t0 = time.time()
+
+        try:
+            acct = pool.pick(req.conversation_id)
+            client = pool.client(acct)
+        except DoubaoError as e:
+            if anthropic:
+                return self._err_anthropic(str(e), 503, "overloaded_error")
+            return self._err_openai(str(e), 503, "no_account")
+
+        cid = A.new_id("chatcmpl-")
+        if anthropic:
+            cid = A.new_id("msg_")
+        elif proto == "openai-responses":
+            cid = A.new_id("resp_")
+
+        if req.stream:
+            return self._stream(req, proto, cid, model, text, conv_in,
+                                acct, client, t0)
+        return self._once(req, proto, cid, model, text, conv_in, acct, client, t0)
+
+    def _err_for(self, proto: str, msg: str, kind: str) -> None:
+        anthropic = proto == "anthropic"
+        if kind == "verify":
+            status, code = 429, "verification_required"
+            msg = (f"{msg} | 风控临时拦截，稍后重试即可（不影响账号）；"
+                   "也可先跑 python -m doubao_gw.checkin status 确认账号正常")
+        elif kind == "auth":
+            status, code = 401, "account_auth_failed"
+        elif kind == "invalid_param":
+            status, code = 400, "invalid_request_error"
+        else:
+            status, code = 502, "upstream_error"
+        if anthropic:
+            et = {"verify": "rate_limit_error", "auth": "authentication_error",
+                  "invalid_param": "invalid_request_error"}.get(kind, "api_error")
+            return self._err_anthropic(msg, status, et)
+        return self._err_openai(msg, status, code)
+
+    def _once(self, req, proto, cid, model, text, conv_in, acct, client, t0) -> None:
+        pool = self.server.pool  # type: ignore[attr-defined]
+        pool.wait_slot(acct)
+        try:
+            content, think, conv, _sec = client.chat_once(
+                text, model, conversation_id=conv_in,
+                deep_think=req.deep, history=None)
+        except DoubaoError as e:
+            kind = pool.note_failure(acct, str(e))
+            log_request({"t": int(time.time()), "proto": proto, "model": model,
+                         "status": "error", "err": str(e)[:200], "kind": kind,
+                         "ms": int((time.time() - t0) * 1000)})
+            return self._err_for(proto, str(e), kind)
+
+        pool.note_success(acct)
+        if not EPHEMERAL:
+            pool.bind(conv, acct.name)
+        self._cleanup(acct, conv)
+
+        usage = A.estimate_usage(text, content)
+        log_request({"t": int(time.time()), "proto": proto, "model": model,
+                     "status": "ok", "chars": len(content),
+                     "ms": int((time.time() - t0) * 1000),
+                     "account": acct.name, "conv": conv,
+                     "ephemeral": EPHEMERAL})
+
+        if proto == "anthropic":
+            return self._json(A.anthropic_response(cid, model, content, think, usage))
+        if proto == "openai-responses":
+            return self._json(A.responses_response(cid, model, content, think, usage))
+        return self._json(A.openai_response(cid, model, content, think, conv, usage))
+
+    def _stream(self, req, proto, cid, model, text, conv_in, acct, client, t0) -> None:
+        pool = self.server.pool  # type: ignore[attr-defined]
+        pool.wait_slot(acct)
+
+        self.send_response(200)
+        self.send_header("Content-Type", "text/event-stream; charset=utf-8")
+        self.send_header("Cache-Control", "no-cache")
+        self.send_header("Connection", "close")
+        self.send_header("X-Accel-Buffering", "no")
+        self.send_header("Access-Control-Allow-Origin", "*")
+        self.end_headers()
+
+        def raw(b: bytes) -> None:
+            self.wfile.write(b)
+            self.wfile.flush()
+
+        conv = conv_in
+        chars = think_chars = 0
+        err = ""
+        err_kind = ""
+        text_buf: list[str] = []
+        think_buf: list[str] = []
+        item_id = f"msg_{cid[-12:]}"
+        rs_id = f"rs_{cid[-12:]}"
+        # Anthropic 需要显式管理 content block index
+        a_idx = -1
+        a_think_open = False
+        a_text_open = False
+
+        try:
+            if proto == "openai-chat":
+                raw(A.openai_chunk(cid, model, {"role": "assistant", "content": ""}))
+            elif proto == "openai-responses":
+                raw(A.responses_created(cid, model))
+            else:
+                raw(A.anthropic_message_start(cid, model,
+                                              max(1, int(len(text) / 1.7))))
+
+            for chunk in client.stream(text, model, conversation_id=conv_in,
+                                       deep_think=req.deep, history=None):
+                if chunk.kind == "conv" and chunk.conversation_id:
+                    conv = chunk.conversation_id
+                    if not EPHEMERAL:
+                        pool.bind(conv, acct.name)
+                    if proto == "openai-chat":
+                        raw(A.openai_chunk(cid, model, {"conversation_id": conv}))
+
+                elif chunk.kind == "thinking" and chunk.text:
+                    think_chars += len(chunk.text)
+                    think_buf.append(chunk.text)
+                    if proto == "openai-chat":
+                        raw(A.openai_chunk(cid, model,
+                                           {"reasoning_content": chunk.text}))
+                    elif proto == "openai-responses":
+                        raw(A.responses_reasoning_delta(rs_id, chunk.text))
+                    else:
+                        if not a_think_open:
+                            a_idx += 1
+                            raw(A.anthropic_block_start(a_idx, "thinking"))
+                            a_think_open = True
+                        raw(A.anthropic_block_delta(a_idx, chunk.text, "thinking"))
+
+                elif chunk.kind == "text" and chunk.text:
+                    chars += len(chunk.text)
+                    text_buf.append(chunk.text)
+                    if proto == "openai-chat":
+                        raw(A.openai_chunk(cid, model, {"content": chunk.text}))
+                    elif proto == "openai-responses":
+                        raw(A.responses_delta(cid, model, chunk.text, item_id))
+                    else:
+                        if not a_text_open:
+                            if a_think_open:
+                                raw(A.anthropic_block_stop(a_idx))
+                                a_think_open = False
+                            a_idx += 1
+                            raw(A.anthropic_block_start(a_idx, "text"))
+                            a_text_open = True
+                        raw(A.anthropic_block_delta(a_idx, chunk.text))
+
+                elif chunk.kind == "error":
+                    err = chunk.error
+                    err_kind = "verify" if "710022004" in err else "upstream"
+                    if proto == "anthropic":
+                        raw(A.anthropic_sse_error(err, "rate_limit_error"
+                                                  if err_kind == "verify" else "api_error"))
+                    elif proto == "openai-responses":
+                        raw(b"data: " + json.dumps(
+                            {"type": "response.failed",
+                             "response": {"id": cid, "status": "failed",
+                                          "error": {"code": err_kind,
+                                                    "message": err}}},
+                            ensure_ascii=False).encode() + b"\n\n")
+                    else:
+                        raw(b"data: " + json.dumps(
+                            {"error": {"message": err, "type": err_kind}},
+                            ensure_ascii=False).encode() + b"\n\n")
+
+            # 收尾
+            full = "".join(text_buf)
+            usage = A.estimate_usage(text, full)
+
+            if proto == "anthropic":
+                if a_think_open:
+                    raw(A.anthropic_block_stop(a_idx))
+                if a_text_open:
+                    raw(A.anthropic_block_stop(a_idx))
+                elif a_idx < 0:
+                    # 一帧正文都没出：补一个空 text block，避免客户端解析失败
+                    raw(A.anthropic_block_start(0, "text"))
+                    raw(A.anthropic_block_stop(0))
+                raw(A.anthropic_message_delta(usage["completion_tokens"]))
+                raw(A.anthropic_message_stop())
+            elif proto == "openai-responses":
+                raw(A.responses_completed(cid, model, full,
+                                          "".join(think_buf), usage))
+                raw(b"data: [DONE]\n\n")
+            else:
+                raw(A.openai_chunk(cid, model, {}, finish="stop"))
+                raw(b"data: [DONE]\n\n")
+
+        except (BrokenPipeError, ConnectionResetError):
+            err, err_kind = "client disconnected", "client"
+        except DoubaoError as e:
+            err = str(e)
+            err_kind = "verify" if "710022004" in err else "upstream"
+            try:
+                if proto == "anthropic":
+                    raw(A.anthropic_sse_error(err))
+                else:
+                    raw(b"data: " + json.dumps(
+                        {"error": {"message": err, "type": err_kind}},
+                        ensure_ascii=False).encode() + b"\n\n")
+                    raw(b"data: [DONE]\n\n")
+            except Exception:
+                pass
+        except Exception as e:
+            err, err_kind = f"{type(e).__name__}: {e}", "internal"
+        finally:
+            if err and err_kind != "client":
+                pool.note_failure(acct, err)
+            elif not err:
+                pool.note_success(acct)
+            self._cleanup(acct, conv)
+            log_request({"t": int(time.time()), "proto": proto, "model": model,
+                         "status": "error" if err else "ok",
+                         "chars": chars, "think_chars": think_chars,
+                         "ms": int((time.time() - t0) * 1000),
+                         "account": acct.name, "conv": conv,
+                         "ephemeral": EPHEMERAL, "err": err[:200]})
+
+    def _cleanup(self, acct, conv: str) -> None:
+        """临时会话：用完删除豆包侧会话。"""
+        if not EPHEMERAL or not conv:
+            return
+        cleaner: EphemeralCleaner | None = getattr(self.server, "cleaner", None)  # type: ignore
+        if cleaner is None:
+            return
+        try:
+            cleaner._sess = lambda: self.server.pool.client(acct).sess  # type: ignore
+            cleaner.delete(conv)
+        except Exception:
+            pass
+
+
+# ---------------------------------------------------------------- 启动
+
+
+def build_server(host: str = HOST, port: int = PORT,
+                 pool: Pool | None = None) -> ThreadingHTTPServer:
+    if pool is None:
+        pool = Pool.load()
+        if len(pool) == 0:
+            ident = load_identity()
+            if ident is not None:
+                pool.add(Account(name="default", identity=ident))
+    srv = ThreadingHTTPServer((host, port), Handler)
+    srv.pool = pool  # type: ignore[attr-defined]
+    srv.cleaner = EphemeralCleaner(lambda: None, enabled=EPHEMERAL)  # type: ignore
+    srv.daemon_threads = True
+    return srv
+
+
+def main(argv: list[str] | None = None) -> int:
+    argv = argv or sys.argv[1:]
+    host, port = HOST, PORT
+    if "--host" in argv:
+        host = argv[argv.index("--host") + 1]
+    if "--port" in argv:
+        port = int(argv[argv.index("--port") + 1])
+
+    pool = Pool.load()
+    if len(pool) == 0:
+        print("[*] 号池为空，尝试从豆包客户端采集凭据…")
+        try:
+            ident = collect()
+            pool.add(Account(name="default", identity=ident))
+            save_identity(ident)
+            pool.save()
+            print(f"[+] 采集成功 device_id={ident.device_id} cookies={len(ident.cookies)}")
+        except Exception as e:
+            print(f"[!] 自动采集失败: {e}")
+            print("[!] 服务会启动，但对话端点返回 503")
+
+    srv = build_server(host, port, pool)
+
+    # 签到调度
+    if CHECKIN_ENABLED:
+        sched = CheckinScheduler(pool, hours=CHECKIN_HOURS, scene=CHECKIN_SCENE)
+        sched.start()
+        srv.scheduler = sched  # type: ignore[attr-defined]
+
+    print(f"[+] doubao-gw 监听 http://{host}:{port}")
+    print(f"    端点    : /v1/chat/completions · /v1/responses · /v1/messages")
+    print(f"    模型    : {len(CATALOG)} 个（{CATALOG.source}）")
+    for _e in CATALOG.entries:
+        print(f"      - {_e.name:<22} key={_e.key}  {_e.window//1000}k")
+    print(f"    提示词  : {PROMPT_CFG.mode}")
+    print(f"    临时会话: {'开启（客户端不留对话）' if EPHEMERAL else '关闭（服务端保上下文）'}")
+    print(f"    签到    : {'每天 ' + ','.join(map(str, CHECKIN_HOURS)) + ' 点' if CHECKIN_ENABLED else '未启用'}")
+    print(f"    认证    : {'开启 (Bearer / x-api-key)' if API_KEY else '关闭'}")
+    try:
+        srv.serve_forever()
+    except KeyboardInterrupt:
+        print("\n[*] 退出")
+    finally:
+        srv.server_close()
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

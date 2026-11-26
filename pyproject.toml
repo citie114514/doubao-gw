@@ -1,0 +1,21 @@
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "doubao-gw"
+version = "1.0.0"
+description = "豆包桌面客户端工作模式 -> OpenAI 兼容网关（零签名、零浏览器）"
+readme = "README.md"
+requires-python = ">=3.9"
+license = { text = "MIT" }
+dependencies = [
+    "requests>=2.28",
+    "websocket-client>=1.6",
+]
+
+[project.scripts]
+doubao-gw = "doubao_gw.server:main"
+
+[tool.setuptools]
+packages = ["doubao_gw"]

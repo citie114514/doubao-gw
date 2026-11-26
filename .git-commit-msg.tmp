@@ -1,0 +1,30 @@
+feat: 豆包工作模式 → 三协议兼容网关
+
+把豆包桌面客户端「工作模式」的 /chat/completion 协议包装成
+OpenAI Chat / OpenAI Responses / Anthropic Messages 三类兼容端点。
+
+核心结论（实测）
+- 不需要 a_bogus / X-Bogus / msToken 签名，纯 Cookie 直连即可通过
+- 响应有三条并行正文通道，只有 patch_object=111 的 tts_content 完整
+  （text_block 大量丢字、CHUNK_DELTA 缺开头），必须按优先级仲裁
+- 710022004 是风控临时拦截而非限流：下一次请求通常就过，
+  客户端自己也是立即重发；网关内置同款自动重试
+
+模型目录与客户端保持一致
+- 从 _CHAT_APP_.PREFETCHED_DATA...modeSelectConfig.menu_item_list 动态发现
+- 只取 default_mode == "3"（工作模式），排除对话模式的「快速」「专家」
+- 实测 14 个，含只有动态发现才拿到的 GLM 5.4 / Qwen 4 Max / Qwen 3.8 Max/Flash
+- 三级回退：客户端发现 -> 缓存 -> 兜底清单
+- 显示名 / slug / 上游 key 三种写法都能调
+
+其他能力
+- 客户端内无对话：每轮 batch_delete 删会话，实测列表恒为 0
+- 提示词透传：4 种模式，passthrough 默认逐字保留 agent system
+- 自动签到：每日定点 + 记录交叉校验，710010702 不误判为失败
+- 号池：轮询 + 粘性 + 节流 + 分级冷却
+- 凭据采集：CDP 读 Cookie（磁盘库被 Chromium 独占锁，走不通）
+
+部署
+- Docker 多架构：linux/amd64 + linux/arm64 同一份镜像（纯 Python 零原生依赖）
+- compose + GHCR + 凭据导入脚本（bash / PowerShell）
+- 44 项离线单测，无需网络与客户端
