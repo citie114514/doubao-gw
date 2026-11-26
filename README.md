@@ -1,5 +1,15 @@
 # doubao-gw
 
+<div align="center">
+
+[![Build](https://github.com/citie114514/doubao-gw/actions/workflows/build.yml/badge.svg)](https://github.com/citie114514/doubao-gw/actions/workflows/build.yml)
+[![GHCR](https://img.shields.io/badge/ghcr.io-doubao--gw-blue?logo=docker)](https://github.com/citie114514/doubao-gw/pkgs/container/doubao-gw)
+[![amd64](https://img.shields.io/badge/arch-amd64%20%7C%20arm64-green)](https://github.com/citie114514/doubao-gw)
+[![Python](https://img.shields.io/badge/python-3.10--3.13-3776ab?logo=python&logoColor=white)](https://github.com/citie114514/doubao-gw)
+[![License](https://img.shields.io/badge/license-MIT-yellow)](./LICENSE)
+
+</div>
+
 把**豆包桌面客户端「工作模式」**包装成三协议兼容网关：`/v1/chat/completions`、`/v1/responses`、`/v1/messages`。
 
 > **核心结论：不需要 `a_bogus` / `X-Bogus` / `msToken` 签名。**
