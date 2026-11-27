@@ -43,6 +43,7 @@ _DEFAULTS: dict[str, Any] = {
     "min_interval": float(os.environ.get("DOUBAO_MIN_INTERVAL", "1.0")),
     "admin_loopback_only": os.environ.get("DOUBAO_ADMIN_LOOPBACK_ONLY", "1") != "0",
     "verify_max_retries": int(os.environ.get("DOUBAO_VERIFY_RETRIES", "6")),
+    "input_char_budget": int(os.environ.get("DOUBAO_INPUT_CHAR_BUDGET", "180000")),
     # ---- 装配期（保存后提示重启）----
     "host": os.environ.get("DOUBAO_HOST", "127.0.0.1"),
     # ⚠ 不要用 9090：那是 mihomo external-controller 的默认端口（谁先起谁占）。
@@ -55,6 +56,7 @@ HOT_KEYS = {
     "api_key", "default_model", "default_reasoning_effort", "prompt_mode",
     "prompt_file", "ephemeral", "checkin_enabled", "checkin_hours",
     "checkin_scene", "min_interval", "admin_loopback_only", "verify_max_retries",
+    "input_char_budget",
 }
 
 EFFORT_MIN, EFFORT_MAX = 0, 5
@@ -139,6 +141,8 @@ class Config:
                     v = bool(v) if isinstance(v, bool) else str(v).lower() not in ("0", "false", "no")
                 elif k == "verify_max_retries":
                     v = max(0, min(10, int(v or 0)))
+                elif k == "input_char_budget":
+                    v = max(1000, int(v or 180000))
                 self._values[k] = v
 
             DATA_DIR.mkdir(parents=True, exist_ok=True)
@@ -178,6 +182,7 @@ class Config:
         try:
             from . import client as cl
             cl.VERIFY_MAX_RETRIES = srv.VERIFY_MAX_RETRIES
+            cl.INPUT_CHAR_BUDGET = int(self.get("input_char_budget", 180000))
         except Exception:
             pass
 

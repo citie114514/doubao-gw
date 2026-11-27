@@ -55,6 +55,29 @@ EFFORT_FAST = "0"
 EFFORT_DEEP = "5"
 
 
+# 输入字符预算（实测 2026-11-28）：豆包对单请求输入长度有硬上限，
+# 超限报 710020202 "common invalid param" 而非友好的上下文超限错误。
+# 10 万字符实测可用、24 万实测必炸，缺省给 18 万（留输出与 system 余量）。
+DEFAULT_CHAR_BUDGET = 180_000
+
+
+def truncate_text(text: str, budget: int) -> tuple[str, bool]:
+    """超预算时「保头保尾 + 中间省略」，返回 (文本, 是否截断过)。
+
+    头部保留 30%（system 指令/早期约定），尾部保留 65%（最近的上下文
+    对压缩/续写最重要），中间 5% 换成显式省略标记。
+    """
+    if budget <= 0 or len(text) <= budget:
+        return text, False
+    head = int(budget * 0.30)
+    tail = int(budget * 0.65)
+    omitted = len(text) - head - tail
+    mark = (
+        "\n\n[…中间约 " + str(omitted) + " 字符已因长度上限省略，保留开头与最近结尾…]\n\n"
+    )
+    return text[:head] + mark + text[-tail:], True
+
+
 def clamp_effort_str(v, default=EFFORT_FAST):
     """收敛到 0-5 的字符串（协议里 conversation_init_ext 是 string）。"""
     try:
@@ -223,6 +246,7 @@ def build_payload(
     conversation_id: str = "",
     local_conversation_id: str | None = None,
     effort: int | str = 0,
+    char_budget: int = DEFAULT_CHAR_BUDGET,
     workspace: Workspace | None = None,
     history: list[dict[str, str]] | None = None,
 ) -> dict[str, Any]:
@@ -256,6 +280,8 @@ def build_payload(
             parts.append(f"{label}：{content}")
         if parts:
             prompt = "\n\n".join(parts) + f"\n\n用户：{text}"
+
+    prompt, _trunc = truncate_text(prompt, char_budget)
 
     atp = ws.agent_task_param(ident.device_id)
     client_option = ws.client_option(ident.device_id)

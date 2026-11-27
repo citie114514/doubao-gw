@@ -25,6 +25,10 @@ RETRYABLE = (429, 500, 502, 503, 504)
 # 次数给足、间隔递增，宁可多等几秒也不把瞬时拦截报成永久失败。
 VERIFY_RETRY_DELAYS = (0.8, 1.5, 3.0, 5.0, 8.0, 12.0)
 VERIFY_MAX_RETRIES = len(VERIFY_RETRY_DELAYS)
+# 输入字符预算：豆包单请求输入有硬上限（10 万字符实测可用、24 万实测必炸），
+# 超限报 710020202 invalid param。首请求按预算截断；上游仍报 710020202
+# 时按 0.6 递减预算重发（最多 2 次）。
+INPUT_CHAR_BUDGET = 180_000
 
 
 @dataclass
@@ -98,24 +102,34 @@ class DoubaoClient:
     ) -> Iterator[Chunk]:
         """发起一轮对话，边收边吐归一化 Chunk。
 
-        风控（710022004）自动重试：在**任何内容吐出之前**命中就重发，
-        因为此时还没给下游发过任何东西，重试是安全的。一旦已有正文输出，
-        就不再重试（否则会重复内容）。
+        两类自动重试（都在**任何内容吐出之前**命中才安全，一旦有正文输出
+        就如实透传/抛错，否则会重复内容）：
+          * 710022004 风控临时拦截 —— 短退避重发（客户端自己也是这么做的）
+          * 710020202 输入超限 —— 豆包对单请求输入有硬上限且不报友好错误，
+            首请求已按预算截断；仍超限时按 0.6 递减预算最多再发 2 次
         """
         attempt = 0
+        budget = INPUT_CHAR_BUDGET
+        shrink = 0
         while True:
             state = StreamState()
             emitted = False
             verify_hit = False
+            oversize_hit = False
             try:
                 for chunk in self._stream_once(
                     text, model, conversation_id=conversation_id,
                     local_conversation_id=local_conversation_id,
                     effort=effort, history=history, state=state,
+                    char_budget=budget,
                 ):
                     if chunk.kind == "error":
                         if "710022004" in (chunk.error or "") and not emitted:
                             verify_hit = True
+                            break
+                        if "710020202" in (chunk.error or "") and not emitted \
+                                and len(text) > 40_000 and shrink < 2:
+                            oversize_hit = True
                             break
                         emitted = True
                         yield chunk
@@ -123,13 +137,23 @@ class DoubaoClient:
                     if chunk.kind in ("text", "thinking"):
                         emitted = True
                     yield chunk
-            except DoubaoError:
-                if verify_hit or (not emitted and retry_verify
-                                  and attempt < VERIFY_MAX_RETRIES
-                                  and "710022004" in (self.account.last_error or "")):
+            except DoubaoError as e:
+                msg = str(e)
+                if "710022004" in msg and not emitted:
                     verify_hit = True
-                else:
+                elif "710020202" in msg and not emitted \
+                        and len(text) > 40_000 and shrink < 2:
+                    oversize_hit = True
+                elif not emitted:
                     raise
+
+            if oversize_hit and not emitted and shrink < 2:
+                shrink += 1
+                budget = max(40_000, int(budget * 0.6))
+                self.account.last_error = (
+                    f"710020202 输入超限，降预算重发 #{shrink}（budget={budget}）"
+                )
+                continue
 
             if verify_hit and not emitted and retry_verify \
                     and attempt < VERIFY_MAX_RETRIES:
@@ -164,6 +188,7 @@ class DoubaoClient:
         effort: int | str = 0,
         history: list[dict[str, str]] | None = None,
         state: StreamState | None = None,
+        char_budget: int = INPUT_CHAR_BUDGET,
     ) -> Iterator[Chunk]:
         payload = build_payload(
             text, model or "deepseek-v4-flash",
@@ -173,6 +198,7 @@ class DoubaoClient:
             effort=effort,
             workspace=self.account.workspace,
             history=history,
+            char_budget=char_budget,
         )
         self.account.last_used = time.time()
         try:
