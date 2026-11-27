@@ -26,3 +26,10 @@ screenshot*.png
 *.swp
 .DS_Store
 Thumbs.db
+
+# 插件依赖（peer 由宿主提供，测试时临时 junction）
+plugin/node_modules/
+_deploy_*.tar.gz
+_services*.sh
+_guard*.sh
+gw2.*.log

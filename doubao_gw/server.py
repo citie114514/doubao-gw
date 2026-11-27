@@ -38,6 +38,7 @@ from .checkin import (
 from .client import Account, DoubaoError
 from .ephemeral import EphemeralCleaner, PromptConfig, build_text
 from .identity import collect, load as load_identity, save as save_identity
+from .login import LOGIN_HTML, LoginManager
 from .pool import Pool
 from .models import CATALOG
 from .protocol import canonical
@@ -67,6 +68,9 @@ REQUEST_LOG: list[dict[str, Any]] = []
 LOG_LOCK = threading.Lock()
 
 PROMPT_CFG = PromptConfig(mode=PROMPT_MODE, custom_file=PROMPT_FILE)
+
+# 网页登录：进程级单例
+LOGIN_MGR = LoginManager()
 
 
 def log_request(entry: dict[str, Any]) -> None:
@@ -180,6 +184,11 @@ class Handler(BaseHTTPRequestHandler):
                 return self._err_openai("invalid api key", 401, "authentication_error")
             return self._models()
 
+        if p == "/login":
+            return self._login_page()
+        if p == "/login/status":
+            return self._login_status()
+
         if p == "/admin/status":
             return self._admin_status()
         if p == "/admin/logs":
@@ -193,6 +202,7 @@ class Handler(BaseHTTPRequestHandler):
                                    "/health", "/v1/models",
                                    "/v1/chat/completions", "/v1/responses",
                                    "/v1/messages", "/v1/messages/count_tokens",
+                                   "/login",
                                    "/admin/status", "/admin/logs",
                                    "/admin/checkin",
                                ]})
@@ -210,6 +220,11 @@ class Handler(BaseHTTPRequestHandler):
             return self._handle_messages()
         if p == "/v1/messages/count_tokens":
             return self._handle_count_tokens()
+
+        if p == "/login/cdp":
+            return self._login_cdp()
+        if p == "/login/qr":
+            return self._login_qr()
 
         if p == "/admin/checkin":
             return self._admin_checkin_run()
@@ -268,6 +283,54 @@ class Handler(BaseHTTPRequestHandler):
         })
 
     # -------------------------------------------------- 管理
+
+    # -------------------------------------------------- 网页登录
+
+    def _login_page(self) -> None:
+        raw = LOGIN_HTML.encode("utf-8")
+        self.send_response(200)
+        self.send_header("Content-Type", "text/html; charset=utf-8")
+        self.send_header("Content-Length", str(len(raw)))
+        self.send_header("Cache-Control", "no-store")
+        self.end_headers()
+        self.wfile.write(raw)
+
+    def _login_status(self) -> None:
+        q = parse_qs(urlparse(self.path).query)
+        sid = (q.get("id") or [""])[0]
+        st = LOGIN_MGR.get(sid)
+        if st is None:
+            return self._err_openai("登录会话不存在或已过期", 404, "not_found")
+        return self._json(st.to_public())
+
+    def _login_cdp(self) -> None:
+        """路径 A：从本机豆包客户端导入凭据。"""
+        body = self._body()
+        name = str(body.get("name") or "default")
+        port = int(body.get("port") or 30813)
+
+        pool = self.server.pool  # type: ignore[attr-defined]
+
+        def on_success(acct_name: str, ident, state) -> None:
+            from .protocol import Workspace
+            old = pool.get(acct_name)
+            pool.add(Account(name=acct_name, identity=ident,
+                             workspace=old.workspace if old else Workspace()))
+            save_identity(ident)
+            pool.save()
+            log_request({"t": int(time.time()), "proto": "login",
+                         "model": "-", "status": "ok",
+                         "account": acct_name, "chars": 0, "ms": 0,
+                         "conv": f"cdp:{ident.device_id}"})
+
+        LOGIN_MGR.on_success(on_success)
+        st = LOGIN_MGR.start_cdp_import(name=name, port=port)
+        return self._json(st.to_public())
+
+    def _login_qr(self) -> None:
+        """路径 B：取二维码（纯 HTTP 可取；扫码确认需浏览器 SDK）。"""
+        st = LOGIN_MGR.start_qr()
+        return self._json(st.to_public())
 
     def _admin_guard(self) -> bool:
         if ADMIN_LOOPBACK_ONLY and not self._is_loopback():

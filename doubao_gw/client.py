@@ -142,8 +142,10 @@ class DoubaoClient:
                 continue
 
             if verify_hit:
-                # 重试次数用尽，如实上报
-                self.account.failures += 1
+                # 重试次数用尽，如实上报。
+                # 这里**不**自己加 failures —— 由上层 pool.note_failure 统一记账，
+                # 它会按 classify_error 判成 verify 并只做短冷却（不会停用账号）。
+                # 自己再加一次会让「重试 6 次」被记成 6 次失败，误触发停用。
                 self.account.last_error = "710022004 风控拦截（重试后仍未通过）"
                 raise DoubaoError(
                     "710022004 风控临时拦截，重试 "

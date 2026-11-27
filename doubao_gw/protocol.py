@@ -76,16 +76,20 @@ ERR_AUTH = ("710020101", "710020102", "710020103", "10001")
 def classify_error(code: str, msg: str, detail: str = "") -> str:
     """返回 'verify' | 'invalid_param' | 'auth' | 'unknown'。
 
-    'verify' = 需要人工完成客户端验证码（风控），不是账号失效。
+    'verify' = 风控临时拦截，不是账号失效。
+
+    ⚠ 判定必须同时看 `code` 与**消息正文**里的错误码：
+    客户端在「风控重试耗尽」后抛的是自己构造的文案
+    （"710022004 风控临时拦截，重试 6 次仍未通过…"），此时 `code` 参数是空，
+    只有正文里带 710022004。只看 code 会把它归成 unknown →
+    连续 5 次后把账号 disabled，而它其实只是被临时拦了一下。
     """
     c = str(code or "")
     m = (msg or "").lower()
     d = (detail or "").lower()
-    if c == ERR_RATE_LIMITED or "rate limit" in m:
-        # 若 decision 里带 type=verify，则明确是人工验证
-        if "shark_admin" in d or '"type":"verify"' in d or "verify_scene" in d:
-            return "verify"
-        return "verify"      # 实测该错误码几乎总是验证，统一按 verify 处理
+    if c == ERR_RATE_LIMITED or ERR_RATE_LIMITED in (msg or "") or "rate limit" in m:
+        # decision 里带 type=verify 时更明确，但该错误码本身就是风控验证
+        return "verify"
     if c == ERR_INVALID_PARAM or "invalid param" in m:
         return "invalid_param"
     if c in ERR_AUTH or "login" in m or "auth" in m or "session" in m:
