@@ -60,6 +60,12 @@ EFFORT_DEEP = "5"
 # 10 万字符实测可用、24 万实测必炸，缺省给 18 万（留输出与 system 余量）。
 DEFAULT_CHAR_BUDGET = 180_000
 
+# 正文空闲看门狗：豆包 SSE 有 HEARTBEAT 心跳帧，上游"卡在思考不出正文"时
+# 心跳会一直来，requests 的 read timeout 永不触发 → 无限等。改为在
+# parse_sse 里按「自上次产出正文/思考以来的墙钟时间」掐流。
+# 实测深度思考全程（含调度+思考+正文）< 100s，给 150s 余量。
+STREAM_OUTPUT_IDLE_LIMIT = 150.0
+
 
 def truncate_text(text: str, budget: int) -> tuple[str, bool]:
     """超预算时「保头保尾 + 中间省略」，返回 (文本, 是否截断过)。
@@ -498,6 +504,8 @@ class StreamState:
     _seen_summary: set[str] = field(default_factory=set)
     # 通道仲裁：unknown(未定) -> tts(主通道已接管) / delta(回退备用)
     mode: str = "unknown"
+    # 看门狗：最后一次产出正文/思考的墙钟时间
+    last_progress_at: float = field(default_factory=time.time)
 
     def text_so_far(self) -> str:
         """按优先级取正文：tts_content > CHUNK_DELTA > text_block > brief。"""
@@ -553,6 +561,15 @@ def parse_sse(lines: Iterable[bytes | str], state: StreamState | None = None) ->
         ev, data = None, ""
         for c in frame:
             yield c
+        # 正文空闲看门狗：心跳/元数据帧不算产出，只有 text/thinking 会刷新
+        if not st.finished and \
+                time.time() - st.last_progress_at > STREAM_OUTPUT_IDLE_LIMIT:
+            st.finished = True
+            st.errors.append(f"stream output idle > {int(STREAM_OUTPUT_IDLE_LIMIT)}s")
+            yield Chunk(kind="error",
+                        error=f"上游 {int(STREAM_OUTPUT_IDLE_LIMIT)}s 未产出任何正文/思考（心跳仍活），"
+                              "按空闲超时掐流；请重试或降低推理档位")
+            return
         if st.finished:
             return
 
@@ -596,6 +613,7 @@ def _handle(ev: str, data: str, st: StreamState) -> list[Chunk]:
                     st.deltas.clear()
                     st.blocks.clear()
                 st.tts.append(t)
+                st.last_progress_at = time.time()
                 out.append(Chunk(kind="text", text=t))
                 continue
 
@@ -616,6 +634,7 @@ def _handle(ev: str, data: str, st: StreamState) -> list[Chunk]:
                         and summary not in st._seen_summary:
                     st._seen_summary.add(summary)
                     st.summaries.append(summary)
+                    st.last_progress_at = time.time()
                     out.append(Chunk(kind="thinking", text=summary))
                 t = tb.get("text")
                 if t and not cb.get("parent_id") and st.mode != "tts":

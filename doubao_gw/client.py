@@ -144,6 +144,8 @@ class DoubaoClient:
                 elif "710020202" in msg and not emitted \
                         and len(text) > 40_000 and shrink < 2:
                     oversize_hit = True
+                elif "未产出任何正文" in msg and not emitted and idle_retry < 2:
+                    idle_hit = True
                 elif not emitted:
                     raise
 
