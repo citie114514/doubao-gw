@@ -23,6 +23,8 @@
 | 项 | 说明 |
 |---|---|
 | **模型与客户端一致** | 从客户端 `_CHAT_APP_` 动态发现工作模式模型目录，**不硬编码** |
+| **管理面板** | `/panel`：概览 / 账号 / 登录 / 签到 / 模型 / 日志 / 测试台 / 设置（热生效） |
+| **推理档位 0-5** | OpenAI `reasoning_effort` / Anthropic `thinking.effort` / 面板默认档，全链路映射 |
 | **三协议端点** | OpenAI Chat / OpenAI Responses（Codex 直连）/ Anthropic Messages（Claude Code 直连），共用同一管道 |
 | **零签名** | 纯 HTTP POST，无 Playwright / 无浏览器 / 无 JS 引擎 |
 | **零原生依赖** | 只有 requests + websocket-client（纯 Python）→ **amd64 / arm64 同一份镜像** |
@@ -35,6 +37,40 @@
 | **多架构部署** | Docker（`linux/amd64` + `linux/arm64`）+ compose + GHCR |
 
 ---
+
+## 管理面板
+
+浏览器打开 `http://127.0.0.1:9090/panel`（容器部署为 `http://<设备IP>:7865/panel`）。
+
+八个视图，对齐 workbuddy2api 面板并按豆包差异裁剪：
+
+| 视图 | 功能 |
+|---|---|
+| **概览** | 账号/模型/请求数/成功率/字符数/平均耗时 KPI，按模型与协议分布，今日签到状态 |
+| **账号** | 号池表格（状态/失败/风控计数/冷却倒计时），停用/启用/移除，CDP 刷新凭据，清冷却 |
+| **登录** | 方式 A CDP 导入（轮询进度）；方式 B 二维码（纯 HTTP 可取码，确认环节需浏览器 SDK） |
+| **签到** | 各账号今日签到状态、活动额度条、手动签到、签到历史 |
+| **模型** | 动态目录（显示名/slug/窗口/profile/标签），一键从客户端刷新 |
+| **日志** | 最近 200 条请求（协议/模型/状态/字符/耗时/账号/会话），临时会话删除记录 |
+| **测试台** | 模型下拉 + **推理档位下拉（0-5）** + 流式逐字渲染 + 可中断 + 首字延迟统计 |
+| **设置** | 提示词模式/默认模型/**默认推理档**/临时会话/签到时点/节流/API Key —— 保存热生效，无需重启 |
+
+网关设置了 API Key 时，面板会先要求输入（存浏览器 localStorage）。
+
+## 推理档位（reasoning_effort 0-5）
+
+豆包工作模式的 `reasoning_effort` 是 **0-5 整数档**（客户端「高」= 5）。
+网关把三协议的推理入参统一收敛到这个档位：
+
+| 入口 | 写法 | 映射 |
+|---|---|---|
+| OpenAI Chat | `reasoning_effort: 5` 或 `"high"` | 数字直用；`minimal/low/medium/high` → 0/2/3/5 |
+| OpenAI Responses | `reasoning.effort: "high"` | 同上 |
+| Anthropic | `thinking: {type:"enabled", effort: 3}` | enabled 且未给 effort → 5 |
+| 模型名后缀 | `-think` → 5、`-expert` → 4 | 向后兼容 |
+| 面板默认档 | 设置页 `default_reasoning_effort` | 以上都未指定时生效 |
+
+优先级：body 显式参数 > 模型名后缀 > 面板默认档。
 
 ## 模型目录：与客户端保持一致
 
@@ -390,6 +426,8 @@ POST /alice/ug/campaign/quota/records/
 | `DOUBAO_CHECKIN_HOURS` | `9` | 签到时点，逗号分隔 |
 | `DOUBAO_CHECKIN_SCENE` | `pc_incentive_task_mvp_v3` | 签到 scene |
 | `DOUBAO_MIN_INTERVAL` | `1.0` | 每账号最小请求间隔（秒） |
+| `DOUBAO_DEFAULT_EFFORT` | `0` | 默认推理档位（0-5） |
+| `DOUBAO_VERIFY_RETRIES` | `6` | 风控自动重试次数（0-10） |
 | `DOUBAO_ADMIN_LOOPBACK_ONLY` | `1` | admin 仅回环 |
 
 ---
@@ -404,6 +442,9 @@ POST /alice/ug/campaign/quota/records/
 | POST | `/v1/responses` | OpenAI Responses |
 | POST | `/v1/messages` | Anthropic Messages |
 | POST | `/v1/messages/count_tokens` | Anthropic token 估算 |
+| GET | `/panel` | **管理面板**（API Key 鉴权） |
+| GET/POST | `/admin/settings` | 配置读取 / 保存（热生效） |
+| GET | `/admin/stats` | 用量统计聚合 |
 | GET | `/admin/status` | 号池 + 配置 + 签到状态 |
 | GET | `/admin/logs` | 请求日志 + 临时会话删除记录 |
 | GET/POST | `/admin/checkin` | 签到状态 / 手动签到 |
@@ -425,6 +466,8 @@ doubao_gw/
 ├── client.py     单账号 HTTP 客户端 + 风控自动重试
 ├── pool.py       号池：轮询 + 粘性 + 节流 + 分级冷却
 ├── identity.py   凭据采集：CDP 拿 Cookie / device_id / web_id
+├── config.py     运行时配置：data/config.json 持久化 + 热加载
+├── panel.html    管理面板前端（单文件，零外部依赖）
 ├── ephemeral.py  临时会话（用完即删）+ 提示词透传
 ├── checkin.py    签到 + 额度查询 + 定时调度
 └── server.py     HTTP 服务（标准库）+ 三协议路由

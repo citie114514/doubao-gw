@@ -49,9 +49,20 @@ def default_model() -> str:
 
 DEFAULT_MODEL = "DeepSeek V4.1 Flash"   # 兼容旧引用；运行时用 default_model()
 
-# reasoning_effort: "0"=快速 "5"=深度；need_deep_think 恒 10001（客户端实测值）
+# 推理档位（实测）：reasoning_effort 是 0-5 整数（0=快速，5=深度思考，
+# 客户端「高」= 5）；need_deep_think 恒 10001。三协议入参映射见 server._resolve_effort。
 EFFORT_FAST = "0"
 EFFORT_DEEP = "5"
+
+
+def clamp_effort_str(v, default=EFFORT_FAST):
+    """收敛到 0-5 的字符串（协议里 conversation_init_ext 是 string）。"""
+    try:
+        n = int(v)
+    except (TypeError, ValueError):
+        n = {"minimal": 0, "low": 2, "medium": 3, "high": 5,
+             "max": 5}.get(str(v).lower(), int(default))
+    return str(max(0, min(5, n)))
 
 # ---------------------------------------------------------------- 错误分类
 #
@@ -211,7 +222,7 @@ def build_payload(
     identity: Identity,
     conversation_id: str = "",
     local_conversation_id: str | None = None,
-    deep_think: bool = False,
+    effort: int | str = 0,
     workspace: Workspace | None = None,
     history: list[dict[str, str]] | None = None,
 ) -> dict[str, Any]:
@@ -227,7 +238,7 @@ def build_payload(
     key = entry.key
     profile = entry.memory_profile or "300k_230"
     window = entry.window or 300000
-    effort = EFFORT_DEEP if deep_think else EFFORT_FAST
+    effort = clamp_effort_str(effort)
 
     local_conv = local_conversation_id or f"local_{_now_ms()}0015"
     lid, mid = _uuid(), _uuid()

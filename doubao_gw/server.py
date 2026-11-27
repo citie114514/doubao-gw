@@ -36,6 +36,7 @@ from .checkin import (
     DEFAULT_SCENE, CheckinScheduler, CheckinClient, load_state, record_result,
 )
 from .client import Account, DoubaoError
+from .config import CONFIG_FILE, CFG, HOT_KEYS, clamp_effort
 from .ephemeral import EphemeralCleaner, PromptConfig, build_text
 from .identity import collect, load as load_identity, save as save_identity
 from .login import LOGIN_HTML, LoginManager
@@ -43,25 +44,24 @@ from .pool import Pool
 from .models import CATALOG
 from .protocol import canonical
 
-API_KEY = os.environ.get("DOUBAO_API_KEY", "")
-HOST = os.environ.get("DOUBAO_HOST", "127.0.0.1")
-PORT = int(os.environ.get("DOUBAO_PORT", "9090"))
-DEFAULT_MODEL = os.environ.get("DOUBAO_DEFAULT_MODEL", "deepseek-v4-flash")
+# 运行时配置：config.py 加载（env 缺省 + data/config.json 覆盖）。
+# 这些是**可变全局**——面板改配置后由 CFG.apply() 热写回，立即生效。
+CFG.load()
+API_KEY = str(CFG.get("api_key") or "")
+HOST = os.environ.get("DOUBAO_HOST", str(CFG.get("host") or "127.0.0.1"))
+PORT = int(os.environ.get("DOUBAO_PORT", CFG.get("port") or 9090))
+DEFAULT_MODEL = str(CFG.get("default_model") or "")
 
-# 提示词模式：passthrough（默认，透传客户端 system）/ append / custom / drop
-PROMPT_MODE = os.environ.get("DOUBAO_PROMPT_MODE", "passthrough")
-PROMPT_FILE = os.environ.get("DOUBAO_PROMPT_FILE", "")
+PROMPT_MODE = str(CFG.get("prompt_mode") or "passthrough")
+PROMPT_FILE = str(CFG.get("prompt_file") or "")
+EPHEMERAL = bool(CFG.get("ephemeral", True))
 
-# 临时会话：True = 每轮用完删除豆包侧会话（客户端内无痕迹）
-EPHEMERAL = os.environ.get("DOUBAO_EPHEMERAL", "1") != "0"
+CHECKIN_ENABLED = bool(CFG.get("checkin_enabled", True))
+CHECKIN_HOURS = list(CFG.get("checkin_hours") or [9])
+CHECKIN_SCENE = str(CFG.get("checkin_scene") or DEFAULT_SCENE)
 
-# 签到：默认每天 9 点
-CHECKIN_ENABLED = os.environ.get("DOUBAO_CHECKIN", "1") != "0"
-CHECKIN_HOURS = [int(x) for x in
-                 os.environ.get("DOUBAO_CHECKIN_HOURS", "9").split(",") if x.strip()]
-CHECKIN_SCENE = os.environ.get("DOUBAO_CHECKIN_SCENE", DEFAULT_SCENE)
-
-ADMIN_LOOPBACK_ONLY = os.environ.get("DOUBAO_ADMIN_LOOPBACK_ONLY", "1") != "0"
+ADMIN_LOOPBACK_ONLY = bool(CFG.get("admin_loopback_only", True))
+VERIFY_MAX_RETRIES = int(CFG.get("verify_max_retries", 6))
 
 STARTED = time.time()
 REQUEST_LOG: list[dict[str, Any]] = []
@@ -80,17 +80,30 @@ def log_request(entry: dict[str, Any]) -> None:
             del REQUEST_LOG[: len(REQUEST_LOG) - 200]
 
 
-def is_deep(model: str, body: dict[str, Any]) -> bool:
+def resolve_effort(model: str, body: dict[str, Any]) -> str:
+    """把三协议的推理入参收敛成豆包的 reasoning_effort（"0"-"5"）。
+
+    优先级（高到低）：
+      1. body 显式参数 —— OpenAI `reasoning_effort`（"0"-"5" 数字串或
+         minimal/low/medium/high 文本档）、Anthropic `thinking.effort`
+      2. 模型名后缀 —— `-think`→5、`-expert`→4
+      3. 面板配置的 `default_reasoning_effort`（默认 0=快速）
+    """
+    from .protocol import clamp_effort_str
+    from .config import clamp_effort as _clamp
+
+    v = body.get("reasoning_effort")
+    if v is not None:
+        return clamp_effort_str(v, "0")
+    th = body.get("thinking")
+    if isinstance(th, dict) and th.get("effort") is not None:
+        return clamp_effort_str(th["effort"], "5")
     m = (model or "").lower()
-    if any(k in m for k in ("think", "expert", "reason")):
-        return True
-    for k in ("reasoning_effort", "thinking", "enable_thinking"):
-        v = body.get(k)
-        if isinstance(v, bool) and v:
-            return True
-        if isinstance(v, str) and v.lower() in ("high", "deep", "medium", "true", "1"):
-            return True
-    return False
+    if "-expert" in m:
+        return "4"
+    if "-think" in m or m.endswith("-reason"):
+        return "5"
+    return str(_clamp(CFG.get("default_reasoning_effort", 0)))
 
 
 # ---------------------------------------------------------------- Handler
@@ -175,6 +188,8 @@ class Handler(BaseHTTPRequestHandler):
                 "prompt_mode": PROMPT_CFG.mode,
                 "ephemeral": EPHEMERAL,
                 "checkin": CHECKIN_ENABLED,
+                "port": PORT,
+                "default_effort": int(CFG.get("default_reasoning_effort", 0)),
             })
 
         if p == "/v1/models":
@@ -183,6 +198,20 @@ class Handler(BaseHTTPRequestHandler):
                     return self._err_anthropic("invalid api key", 401, "authentication_error")
                 return self._err_openai("invalid api key", 401, "authentication_error")
             return self._models()
+
+        if p == "/panel" or p == "/panel/":
+            if not self._auth_ok():
+                return self._json({"auth_required": True, "authenticated": False})
+            return self._panel_page()
+
+        if p == "/admin/settings":
+            if not self._auth_ok():
+                return self._err_openai("invalid api key", 401, "authentication_error")
+            return self._settings_get()
+        if p == "/admin/stats":
+            if not self._auth_ok():
+                return self._err_openai("invalid api key", 401, "authentication_error")
+            return self._stats()
 
         if p == "/login":
             return self._login_page()
@@ -220,6 +249,11 @@ class Handler(BaseHTTPRequestHandler):
             return self._handle_messages()
         if p == "/v1/messages/count_tokens":
             return self._handle_count_tokens()
+
+        if p == "/admin/settings":
+            if not self._auth_ok():
+                return self._err_openai("invalid api key", 401, "authentication_error")
+            return self._settings_post()
 
         if p == "/login/cdp":
             return self._login_cdp()
@@ -331,6 +365,88 @@ class Handler(BaseHTTPRequestHandler):
         """路径 B：取二维码（纯 HTTP 可取；扫码确认需浏览器 SDK）。"""
         st = LOGIN_MGR.start_qr()
         return self._json(st.to_public())
+
+    # -------------------------------------------------- 面板
+
+    def _panel_page(self) -> None:
+        import pathlib
+        f = pathlib.Path(__file__).resolve().parent / "panel.html"
+        raw = f.read_bytes() if f.exists() else             "<h1>panel.html 缺失</h1>".encode("utf-8")
+        self.send_response(200)
+        self.send_header("Content-Type", "text/html; charset=utf-8")
+        self.send_header("Content-Length", str(len(raw)))
+        self.send_header("Cache-Control", "no-store")
+        self.end_headers()
+        self.wfile.write(raw)
+
+    def _settings_get(self) -> None:
+        v = CFG.values
+        key = str(v.get("api_key") or "")
+        masked = (key[:4] + "…" + "*" * 6) if key else ""
+        return self._json({
+            "config": {**v, "api_key": masked, "_api_key_set": bool(key)},
+            "hot_keys": sorted(HOT_KEYS),
+            "config_file": str(CONFIG_FILE),
+            "loaded_from_file": CFG.loaded_from_file,
+        })
+
+    def _settings_post(self) -> None:
+        """保存配置并热应用。host/port 只落盘，返回需重启提示。"""
+        body = self._body()
+        updates = body.get("updates") if isinstance(body.get("updates"), dict) else body
+        if updates.get("api_key") == "__keep__":
+            updates.pop("api_key", None)
+        pool = self.server.pool  # type: ignore[attr-defined]
+        sched = getattr(self.server, "scheduler", None)
+        try:
+            values, need_restart = CFG.save(updates)
+        except (TypeError, ValueError) as e:
+            return self._err_openai(f"配置非法: {e}", 400)
+        CFG.apply(pool=pool, scheduler=sched)
+        key = str(CFG.get("api_key") or "")
+        masked = (key[:4] + "…" + "*" * 6) if key else ""
+        return self._json({
+            "ok": True,
+            "applied_hot": [k for k in updates if k in HOT_KEYS and k not in need_restart],
+            "need_restart": need_restart,
+            "config": {**values, "api_key": masked, "_api_key_set": bool(key)},
+        })
+
+    def _stats(self) -> None:
+        """请求日志聚合：总量 / 成功率 / 字符 / 延迟 / 按模型与账号分布。"""
+        with LOG_LOCK:
+            logs = list(REQUEST_LOG)
+        now = time.time()
+        total = len(logs)
+        ok = sum(1 for x in logs if x.get("status") == "ok")
+        errs = total - ok
+        chars = sum(int(x.get("chars") or 0) for x in logs)
+        think_chars = sum(int(x.get("think_chars") or 0) for x in logs)
+        ms_list = [int(x.get("ms") or 0) for x in logs if x.get("status") == "ok"]
+        avg_ms = sum(ms_list) // len(ms_list) if ms_list else 0
+        by_model: dict[str, int] = {}
+        by_account: dict[str, int] = {}
+        by_proto: dict[str, int] = {}
+        err_by_model: dict[str, int] = {}
+        for x in logs:
+            m = str(x.get("model") or "?")
+            by_model[m] = by_model.get(m, 0) + 1
+            if x.get("status") != "ok":
+                err_by_model[m] = err_by_model.get(m, 0) + 1
+            a = str(x.get("account") or "-")
+            by_account[a] = by_account.get(a, 0) + 1
+            pr = str(x.get("proto") or "?")
+            by_proto[pr] = by_proto.get(pr, 0) + 1
+        recent = sum(1 for x in logs if now - int(x.get("t") or 0) < 3600)
+        return self._json({
+            "window": "进程内存日志（最多 200 条）",
+            "total": total, "ok": ok, "errors": errs,
+            "success_rate": round(ok / total * 100, 1) if total else 0.0,
+            "chars": chars, "think_chars": think_chars,
+            "avg_ms": avg_ms, "recent_1h": recent,
+            "by_model": by_model, "err_by_model": err_by_model,
+            "by_account": by_account, "by_proto": by_proto,
+        })
 
     def _admin_guard(self) -> bool:
         if ADMIN_LOOPBACK_ONLY and not self._is_loopback():
@@ -557,7 +673,7 @@ class Handler(BaseHTTPRequestHandler):
 
         model_req = req.model or DEFAULT_MODEL
         model = canonical(model_req.replace("-think", "").replace("-expert", ""))
-        req.deep = req.deep or is_deep(model_req, body)
+        req.effort = resolve_effort(model_req, body)
 
         # system 透传 + 历史压缩
         text = build_text(req, PROMPT_CFG, EPHEMERAL)
@@ -612,7 +728,7 @@ class Handler(BaseHTTPRequestHandler):
         try:
             content, think, conv, _sec = client.chat_once(
                 text, model, conversation_id=conv_in,
-                deep_think=req.deep, history=None)
+                effort=req.effort, history=None)
         except DoubaoError as e:
             kind = pool.note_failure(acct, str(e))
             log_request({"t": int(time.time()), "proto": proto, "model": model,
@@ -677,7 +793,7 @@ class Handler(BaseHTTPRequestHandler):
                                               max(1, int(len(text) / 1.7))))
 
             for chunk in client.stream(text, model, conversation_id=conv_in,
-                                       deep_think=req.deep, history=None):
+                                       effort=req.effort, history=None):
                 if chunk.kind == "conv" and chunk.conversation_id:
                     conv = chunk.conversation_id
                     if not EPHEMERAL:

@@ -92,7 +92,7 @@ class DoubaoClient:
         *,
         conversation_id: str = "",
         local_conversation_id: str | None = None,
-        deep_think: bool = False,
+        effort: int | str = 0,
         history: list[dict[str, str]] | None = None,
         retry_verify: bool = True,
     ) -> Iterator[Chunk]:
@@ -111,7 +111,7 @@ class DoubaoClient:
                 for chunk in self._stream_once(
                     text, model, conversation_id=conversation_id,
                     local_conversation_id=local_conversation_id,
-                    deep_think=deep_think, history=history, state=state,
+                    effort=effort, history=history, state=state,
                 ):
                     if chunk.kind == "error":
                         if "710022004" in (chunk.error or "") and not emitted:
@@ -161,7 +161,7 @@ class DoubaoClient:
         *,
         conversation_id: str = "",
         local_conversation_id: str | None = None,
-        deep_think: bool = False,
+        effort: int | str = 0,
         history: list[dict[str, str]] | None = None,
         state: StreamState | None = None,
     ) -> Iterator[Chunk]:
@@ -170,7 +170,7 @@ class DoubaoClient:
             identity=self.account.identity,
             conversation_id=conversation_id,
             local_conversation_id=local_conversation_id,
-            deep_think=deep_think,
+            effort=effort,
             workspace=self.account.workspace,
             history=history,
         )
@@ -217,16 +217,16 @@ class DoubaoClient:
         model: str = "",
         *,
         conversation_id: str = "",
-        deep_think: bool = False,
+        effort: int | str = 0,
         history: list[dict[str, str]] | None = None,
     ) -> tuple[str, str, str, str]:
         """一次性收完，返回 (正文, 思考, conversation_id, section_id)。
 
         内部走 _collect()，因此同样享受风控自动重试。
         """
-        return self._collect(text, model, conversation_id, deep_think, history)
+        return self._collect(text, model, conversation_id, effort, history)
 
-    def _collect(self, text, model, conversation_id, deep_think, history):
+    def _collect(self, text, model, conversation_id, effort, history):
         state = StreamState()
         attempt = 0
         while True:
@@ -235,7 +235,7 @@ class DoubaoClient:
             try:
                 for chunk in self._stream_once(
                     text, model, conversation_id=conversation_id,
-                    deep_think=deep_think, history=history, state=state,
+                    effort=effort, history=history, state=state,
                 ):
                     if chunk.kind == "error" and "710022004" in (chunk.error or ""):
                         if not state.text_so_far():

@@ -138,11 +138,17 @@ class TestResponsesParse(unittest.TestCase):
         self.assertEqual(req.text, "go")
         self.assertEqual(req.history[0]["role"], "tool")
 
-    def test_reasoning_effort_deep(self):
-        self.assertTrue(A.parse_openai_responses(
-            {"input": "x", "reasoning": {"effort": "high"}}).deep)
-        self.assertFalse(A.parse_openai_responses(
-            {"input": "x", "reasoning": {"effort": "low"}}).deep)
+    def test_reasoning_effort_maps_to_doubao_scale(self):
+        # Responses 的 reasoning.effort 映射到豆包 0-5 档
+        self.assertEqual(A.parse_openai_responses(
+            {"input": "x", "reasoning": {"effort": "high"}}).effort, "5")
+        self.assertEqual(A.parse_openai_responses(
+            {"input": "x", "reasoning": {"effort": "low"}}).effort, "2")
+        self.assertEqual(A.parse_openai_responses(
+            {"input": "x", "reasoning": {"effort": "medium"}}).effort, "3")
+        # 未声明 effort 时不强制
+        self.assertEqual(A.parse_openai_responses(
+            {"input": "x", "reasoning": {}}).effort, "0")
 
 
 class TestAnthropicParse(unittest.TestCase):
@@ -180,9 +186,13 @@ class TestAnthropicParse(unittest.TestCase):
         self.assertEqual(req.history[0]["role"], "tool")
 
     def test_thinking_enables_deep(self):
-        self.assertTrue(A.parse_anthropic({
+        # Anthropic thinking.enabled 默认打到豆包最深档 5
+        self.assertEqual(A.parse_anthropic({
             "messages": [{"role": "user", "content": "x"}],
-            "thinking": {"type": "enabled"}}).deep)
+            "thinking": {"type": "enabled"}}).effort, "5")
+        self.assertEqual(A.parse_anthropic({
+            "messages": [{"role": "user", "content": "x"}],
+            "thinking": {"type": "enabled", "effort": 2}}).effort, "2")
 
 
 # ---------------------------------------------------------------- 出站形状

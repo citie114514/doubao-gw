@@ -31,7 +31,7 @@ class ChatRequest:
     text: str = ""                                  # 最后一条 user 文本
     system: str = ""                                # system / instructions 原文（透传）
     history: list[dict[str, str]] = field(default_factory=list)
-    deep: bool = False
+    effort: str = "0"
     stream: bool = False
     conversation_id: str = ""
     max_tokens: int = 0
@@ -229,8 +229,9 @@ def parse_openai_responses(body: dict[str, Any]) -> ChatRequest:
 
     # reasoning.effort
     r = body.get("reasoning")
-    if isinstance(r, dict) and r.get("effort") in ("medium", "high"):
-        req.deep = True
+    if isinstance(r, dict) and r.get("effort"):
+        from .protocol import clamp_effort_str
+        req.effort = clamp_effort_str(r["effort"], "0")
     return req
 
 
@@ -384,8 +385,10 @@ def parse_anthropic(body: dict[str, Any]) -> ChatRequest:
     req.history = hist
 
     th = body.get("thinking")
-    if isinstance(th, dict) and th.get("type") in ("enabled", "adaptive"):
-        req.deep = True
+    if isinstance(th, dict):
+        from .protocol import clamp_effort_str
+        if th.get("type") in ("enabled", "adaptive"):
+            req.effort = clamp_effort_str(th.get("effort") or 5, "5")
     return req
 
 

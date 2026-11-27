@@ -1,0 +1,581 @@
+<!doctype html>
+<!-- doubao-gw 管理面板：单文件，零外部依赖。视图与 workbuddy2api 面板对齐，
+     按豆包工作模式的差异裁剪（推理档 0-5、临时会话、签到 scene）。 -->
+<html lang="zh-CN"><head>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>doubao-gw · 管理面板</title>
+<style>
+*{box-sizing:border-box}
+:root{--bg:#0d1117;--bg2:#0f151c;--bd:#1f2a37;--fg:#c9d1d9;--dim:#6e7d8c;--dim2:#8b949e;
+      --ok:#3fb950;--warn:#d29922;--err:#f85149;--acc:#79c0ff;--btn:#238636}
+body{margin:0;background:var(--bg);color:var(--fg);font:14px/1.7 -apple-system,"Microsoft YaHei",sans-serif}
+a{color:var(--acc);text-decoration:none}
+.layout{display:flex;min-height:100vh}
+.side{width:176px;flex-shrink:0;background:var(--bg2);border-right:1px solid var(--bd);
+      padding:18px 0;position:sticky;top:0;height:100vh;overflow:auto}
+.side .logo{font-size:16px;font-weight:600;color:#e6edf3;padding:0 18px 14px;letter-spacing:.4px}
+.side .logo small{display:block;font-size:11px;color:var(--dim);font-weight:400;margin-top:2px}
+.nav{display:block;width:100%;text-align:left;background:none;border:0;color:var(--dim2);
+     padding:9px 18px;font:14px inherit;cursor:pointer;border-left:3px solid transparent}
+.nav:hover{color:var(--fg);background:#131a22}
+.nav.on{color:var(--fg);background:#131a22;border-left-color:var(--ok)}
+.side .foot{padding:14px 18px 0;font-size:11px;color:var(--dim);border-top:1px solid var(--bd);margin-top:12px}
+.main{flex:1;padding:22px 26px;min-width:0}
+h2{font-size:17px;color:#e6edf3;margin:0 0 4px}
+.sub{color:var(--dim);font-size:12.5px;margin:0 0 18px}
+.grid{display:grid;gap:14px}
+.g4{grid-template-columns:repeat(auto-fit,minmax(150px,1fr))}
+.g2{grid-template-columns:repeat(auto-fit,minmax(300px,1fr))}
+.card{background:var(--bg2);border:1px solid var(--bd);border-radius:10px;padding:16px}
+.card h3{font-size:13px;color:var(--dim2);margin:0 0 10px;font-weight:500;letter-spacing:.5px}
+.kpi .n{font-size:24px;color:var(--ok);font-family:Consolas,monospace}
+.kpi .l{font-size:11px;color:var(--dim);margin-top:2px}
+table{width:100%;border-collapse:collapse;font-size:13px}
+th{text-align:left;color:var(--dim);font-weight:500;padding:7px 10px 7px 0;border-bottom:1px solid var(--bd);font-size:12px;white-space:nowrap}
+td{padding:6px 10px 6px 0;border-bottom:1px solid #131a22;vertical-align:top}
+tr:hover td{background:#111820}
+.mono{font-family:Consolas,monospace;font-size:12.5px}
+.pill{display:inline-block;padding:1px 9px;border-radius:10px;font-size:11.5px}
+.pill.ok{background:#132e1a;color:var(--ok)}
+.pill.warn{background:#2d2109;color:var(--warn)}
+.pill.err{background:#3d1418;color:var(--err)}
+.pill.dim{background:#161b22;color:var(--dim)}
+button{background:var(--btn);color:#fff;border:0;border-radius:6px;padding:7px 14px;
+       font:13px inherit;cursor:pointer}
+button:hover{background:#2ea043}
+button:disabled{background:#21262d;color:var(--dim);cursor:not-allowed}
+button.alt{background:#21262d;color:var(--fg)}
+button.alt:hover{background:#30363d}
+button.sm{padding:4px 10px;font-size:12px;border-radius:5px}
+input,select,textarea{background:#010409;border:1px solid var(--bd);color:var(--fg);
+  border-radius:6px;padding:7px 10px;font:13px inherit;width:100%}
+input:focus,select:focus,textarea:focus{outline:0;border-color:#388bfd66}
+label{display:block;font-size:12px;color:var(--dim2);margin:10px 0 4px}
+label b{color:var(--fg);font-weight:600}
+.hint{font-size:11.5px;color:var(--dim);margin-top:4px}
+.toolbar{display:flex;gap:10px;align-items:center;margin:0 0 14px;flex-wrap:wrap}
+.toolbar .sp{flex:1}
+#auth{max-width:420px;margin:12vh auto}
+.hidden{display:none!important}
+.out{background:#010409;border:1px solid var(--bd);border-radius:8px;padding:12px;
+     font:12.5px/1.65 Consolas,monospace;color:#8b949e;white-space:pre-wrap;overflow:auto;
+     max-height:420px;margin-top:10px}
+.out .u{color:var(--dim)}
+.out .tk{color:var(--acc)}
+.kv{display:grid;grid-template-columns:130px 1fr;gap:5px 12px;font-size:13px}
+.kv .k{color:var(--dim)}
+.bar{height:6px;background:#161b22;border-radius:3px;overflow:hidden}
+.bar i{display:block;height:100%;background:var(--ok)}
+.tabs-note{font-size:12px;color:var(--dim);margin:8px 0 0}
+.eff0{color:var(--dim)} .eff5{color:var(--ok)}
+@media(max-width:760px){.layout{flex-direction:column}.side{width:100%;height:auto;position:static;
+  display:flex;overflow-x:auto;padding:10px}.side .logo,.side .foot{display:none}
+  .nav{white-space:nowrap;border-left:0;border-bottom:3px solid transparent;padding:8px 12px}
+  .nav.on{border-bottom-color:var(--ok)}.main{padding:16px 14px}}
+</style></head>
+<body>
+<div id="auth" class="card">
+  <h2 style="font-size:18px;color:#e6edf3">需要访问密钥</h2>
+  <p class="hint">网关启用了 API key 鉴权。输入后保存在浏览器 localStorage。</p>
+  <input id="keyIn" type="password" placeholder="API Key（未设置鉴权则留空提交）">
+  <div style="margin-top:12px"><button onclick="saveKey()">进入面板</button></div>
+  <pre id="authErr" class="hidden" style="color:var(--err)"></pre>
+</div>
+
+<div class="layout hidden" id="app">
+  <div class="side">
+    <div class="logo">doubao-gw<small>豆包工作模式 · 三协议网关</small></div>
+    <button class="nav on" data-v="overview">概览</button>
+    <button class="nav" data-v="accounts">账号</button>
+    <button class="nav" data-v="login">登录</button>
+    <button class="nav" data-v="checkin">签到</button>
+    <button class="nav" data-v="models">模型</button>
+    <button class="nav" data-v="logs">日志</button>
+    <button class="nav" data-v="bench">测试台</button>
+    <button class="nav" data-v="settings">设置</button>
+    <div class="foot" id="verInfo"></div>
+  </div>
+  <div class="main">
+
+    <!-- 概览 -->
+    <section id="v-overview">
+      <h2>概览</h2><p class="sub">网关运行状态与用量统计（进程内存日志，重启清零）</p>
+      <div class="grid g4" id="ovKpi"></div>
+      <div class="grid g2" style="margin-top:14px">
+        <div class="card"><h3>请求分布 · 按模型</h3><div id="ovModels"></div></div>
+        <div class="card"><h3>协议分布 / 账号</h3><div id="ovProto"></div></div>
+      </div>
+      <div class="grid g2" style="margin-top:14px">
+        <div class="card"><h3>网关信息</h3><div id="ovInfo" class="kv"></div></div>
+        <div class="card"><h3>今日签到</h3><div id="ovCheckin"></div></div>
+      </div>
+    </section>
+
+    <!-- 账号 -->
+    <section id="v-accounts" class="hidden">
+      <h2>账号池</h2><p class="sub">粘性会话按 conversation_id 绑定；风控命中只冷却不停用</p>
+      <div class="toolbar">
+        <button onclick="refreshCdp()">从客户端刷新凭据 (CDP)</button>
+        <button class="alt" onclick="resetLimits()">清除冷却 / 风控</button>
+        <span class="sp"></span>
+        <span class="hint" id="accCount"></span>
+      </div>
+      <div class="card" style="padding:8px 14px"><table id="accTable"></table></div>
+      <p class="tabs-note">添加账号：登录视图 → 方式 A（CDP 导入）；或 POST /admin/accounts 手动注入 Cookie。</p>
+    </section>
+
+    <!-- 登录 -->
+    <section id="v-login" class="hidden">
+      <h2>账号登录</h2><p class="sub">凭据来源：本机豆包客户端（CDP）。扫码确认需浏览器 SDK，纯 HTTP 只能取码</p>
+      <div class="card">
+        <h3>方式 A · 从客户端导入 <span class="pill ok">推荐 · 已验证</span></h3>
+        <p class="hint">客户端需以 <code class="mono">--remote-debugging-port=30813</code> 启动（网关可自动拉起）。
+        导入后凭据落盘 data/accounts.json（600），号池即时生效。</p>
+        <button id="btnCdp" onclick="cdpImport()">导入客户端凭据</button>
+        <div class="out hidden" id="cdpOut"></div>
+      </div>
+      <div class="card">
+        <h3>方式 B · 扫码二维码 <span class="pill warn">确认环节需浏览器 SDK</span></h3>
+        <p class="hint">纯 HTTP 可取码；<b>check_qrconnect 需要 passport SDK 签名</b>（实测 2035）。
+        容器内无浏览器时请用方式 A。</p>
+        <button class="alt" onclick="genQr()">生成二维码</button>
+        <div id="qrBox" class="hidden">
+          <div style="background:#fff;padding:10px;border-radius:8px;display:inline-block;margin-top:10px">
+            <img id="qrImg" alt="qr" style="width:200px;height:200px;display:block">
+          </div>
+          <div class="out" id="qrOut"></div>
+        </div>
+      </div>
+    </section>
+
+    <!-- 签到 -->
+    <section id="v-checkin" class="hidden">
+      <h2>签到</h2><p class="sub">每日定时签到 + 记录交叉校验（710010702 = 今日已签，不误判为失败）</p>
+      <div class="toolbar">
+        <button onclick="runCheckin()">立即签到（全部账号）</button>
+        <button class="alt" onclick="loadCheckin()">刷新状态</button>
+        <span class="sp"></span><span class="hint" id="ckSched"></span>
+      </div>
+      <div class="card" style="padding:8px 14px"><table id="ckTable"></table></div>
+      <div class="card" style="margin-top:14px"><h3>签到历史（data/checkin_state.json）</h3><div id="ckHist" class="out" style="max-height:260px"></div></div>
+    </section>
+
+    <!-- 模型 -->
+    <section id="v-models" class="hidden">
+      <h2>模型目录</h2><p class="sub">从豆包客户端动态发现（menu_item_list，default_mode=3），与客户端可选模型一致</p>
+      <div class="toolbar">
+        <button onclick="refreshModels()">从客户端刷新目录</button>
+        <span class="sp"></span><span class="hint" id="mdlSrc"></span>
+      </div>
+      <div class="card" style="padding:8px 14px"><table id="mdlTable"></table></div>
+      <p class="tabs-note">推理档位：0=快速 · 1-4 中间档 · 5=深度思考（客户端「高」）。测试台与 API 参数 reasoning_effort 可选 0-5。</p>
+    </section>
+
+    <!-- 日志 -->
+    <section id="v-logs" class="hidden">
+      <h2>日志</h2><p class="sub">最近 200 条请求（进程内存）+ 临时会话删除记录</p>
+      <div class="toolbar">
+        <select id="logFilter" style="width:170px" onchange="renderLogs()">
+          <option value="">全部状态</option><option value="ok">仅成功</option><option value="error">仅失败</option>
+        </select>
+        <button class="alt sm" onclick="loadLogs()">刷新</button>
+        <span class="sp"></span><span class="hint">临时会话删除：<span id="ephCount">-</span> 条</span>
+      </div>
+      <div class="card" style="padding:8px 14px"><table id="logTable"></table></div>
+    </section>
+
+    <!-- 测试台 -->
+    <section id="v-bench" class="hidden">
+      <h2>测试台</h2><p class="sub">流式逐字渲染 · 可中断 · 实时统计</p>
+      <div class="grid g2">
+        <div class="card">
+          <label>模型</label><select id="bModel"></select>
+          <label>推理档位</label>
+          <select id="bEffort">
+            <option value="0">0 · 快速（默认）</option><option value="1">1</option>
+            <option value="2">2</option><option value="3">3</option>
+            <option value="4">4</option><option value="5">5 · 深度思考（客户端「高」）</option>
+          </select>
+          <label>消息</label>
+          <textarea id="bMsg" rows="3">只回复两个字：收到</textarea>
+          <div style="margin-top:12px;display:flex;gap:10px">
+            <button id="bSend" onclick="benchSend()">发送</button>
+            <button class="alt hidden" id="bStop" onclick="benchStop()">中断</button>
+          </div>
+          <p class="hint" id="bMeta"></p>
+        </div>
+        <div class="card">
+          <h3>流式输出</h3>
+          <div class="out" id="bOut" style="min-height:220px;color:#c9d1d9"></div>
+        </div>
+      </div>
+    </section>
+
+    <!-- 设置 -->
+    <section id="v-settings" class="hidden">
+      <h2>设置</h2><p class="sub">保存后热生效（无需重启）；host/port 需重启</p>
+      <div class="grid g2">
+        <div class="card">
+          <h3>对话与提示词</h3>
+          <label><b>提示词模式</b> passthrough=透传客户端 system</label>
+          <select id="s_prompt_mode">
+            <option value="passthrough">passthrough · 透传（推荐）</option>
+            <option value="append">append · 客户端 + 网关</option>
+            <option value="custom">custom · 网关替换</option>
+            <option value="drop">drop · 丢弃 system</option>
+          </select>
+          <label><b>自定义提示词文件</b>（custom/append 用，容器内路径）</label>
+          <input id="s_prompt_file" placeholder="留空 = 内置默认">
+          <label><b>默认模型</b>（客户端显示名 / slug / key）</label>
+          <input id="s_default_model" placeholder="留空 = 目录第一个">
+          <label><b>默认推理档位</b></label>
+          <select id="s_default_reasoning_effort">
+            <option value="0">0 · 快速</option><option value="1">1</option>
+            <option value="2">2</option><option value="3">3</option>
+            <option value="4">4</option><option value="5">5 · 深度思考</option>
+          </select>
+          <label style="margin-top:14px"><b>临时会话</b>（豆包客户端内不留对话）</label>
+          <select id="s_ephemeral"><option value="1">开启</option><option value="0">关闭（服务端保上下文）</option></select>
+        </div>
+        <div class="card">
+          <h3>签到 / 节流 / 鉴权</h3>
+          <label><b>定时签到</b></label>
+          <select id="s_checkin_enabled"><option value="1">启用</option><option value="0">停用</option></select>
+          <label><b>签到时点</b>（逗号分隔，本地时区 0-23）</label>
+          <input id="s_checkin_hours">
+          <label><b>签到 scene</b></label>
+          <input id="s_checkin_scene">
+          <label><b>每账号最小请求间隔</b>（秒，风控是累积触发，别设太小）</label>
+          <input id="s_min_interval" type="number" step="0.5" min="0">
+          <label><b>风控最大自动重试次数</b>（0-10）</label>
+          <input id="s_verify_max_retries" type="number" min="0" max="10">
+          <label><b>API Key</b>（空=无鉴权；留空输入框=保持不变）</label>
+          <input id="s_api_key" type="password" placeholder="保持不变请留空">
+          <label><b>admin 仅回环</b></label>
+          <select id="s_admin_loopback_only"><option value="1">是</option><option value="0">否（容器部署需选否）</option></select>
+        </div>
+      </div>
+      <div style="margin-top:14px;display:flex;gap:10px;align-items:center">
+        <button onclick="saveSettings()">保存并热生效</button>
+        <span class="hint" id="setMsg"></span>
+      </div>
+      <p class="tabs-note" id="setNeedRestart"></p>
+      <div class="card" style="margin-top:14px"><h3>原始配置（data/config.json）</h3><div id="setRaw" class="out" style="max-height:220px"></div></div>
+    </section>
+
+  </div>
+</div>
+
+<script>
+"use strict";
+/* ---------------- 基础 ---------------- */
+let KEY = localStorage.getItem("dgw_key") || "";
+const $ = id => document.getElementById(id);
+const esc = s => String(s ?? "").replace(/[&<>"]/g, c => ({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;"}[c]));
+async function api(path, opt = {}) {
+  const headers = Object.assign({"content-type":"application/json"}, opt.headers || {});
+  if (KEY) headers["authorization"] = "Bearer " + KEY;
+  const r = await fetch(path, Object.assign({}, opt, {headers}));
+  if (r.status === 401) { showAuth(); throw new Error("401"); }
+  return r.json();
+}
+function showAuth() { $("auth").classList.remove("hidden"); $("app").classList.add("hidden"); }
+function saveKey() {
+  KEY = $("keyIn").value.trim();
+  localStorage.setItem("dgw_key", KEY);
+  boot();
+}
+function pill(state) {
+  const map = {online:["ok","在线"],cooldown:["warn","冷却"],disabled:["err","已停用"],
+               success:["ok","成功"],already:["ok","今日已签"],failed:["err","失败"],
+               pending:["dim","进行中"],qr_ready:["dim","二维码就绪"]};
+  const [cls, txt] = map[state] || ["dim", state];
+  return `<span class="pill ${cls}">${esc(txt)}</span>`;
+}
+const fmtT = ts => { if (!ts) return "-"; const d = new Date(ts * 1000);
+  return d.toLocaleTimeString("zh-CN", {hour12:false}); };
+
+/* ---------------- 导航 ---------------- */
+document.querySelectorAll(".nav").forEach(b => b.onclick = () => {
+  document.querySelectorAll(".nav").forEach(x => x.classList.toggle("on", x === b));
+  document.querySelectorAll(".main section").forEach(s => s.classList.add("hidden"));
+  $("v-" + b.dataset.v).classList.remove("hidden");
+  const loaders = {overview: loadOverview, accounts: loadAccounts, checkin: loadCheckin,
+                   models: loadModels, logs: loadLogs, settings: loadSettings,
+                   bench: loadBench, login: () => {}};
+  (loaders[b.dataset.v] || (() => {}))();
+});
+
+/* ---------------- 概览 ---------------- */
+async function loadOverview() {
+  const [h, st, ck] = await Promise.all([
+    api("/health"), api("/admin/stats"), api("/admin/checkin")]);
+  const rate = st.success_rate;
+  const rateCls = rate >= 90 ? "ok" : rate >= 60 ? "warn" : "err";
+  $("ovKpi").innerHTML = `
+    <div class="card kpi"><div class="n">${h.accounts}</div><div class="l">账号</div></div>
+    <div class="card kpi"><div class="n">${h.models}</div><div class="l">模型（跟随客户端）</div></div>
+    <div class="card kpi"><div class="n">${st.total}</div><div class="l">请求数</div></div>
+    <div class="card kpi"><div class="n" style="color:var(--${rateCls})">${rate}%</div><div class="l">成功率</div></div>
+    <div class="card kpi"><div class="n">${st.chars}</div><div class="l">输出字符</div></div>
+    <div class="card kpi"><div class="n">${st.avg_ms || "-"}<span style="font-size:12px">ms</span></div><div class="l">平均耗时</div></div>`;
+  const rows = Object.entries(st.by_model).sort((a,b) => b[1]-a[1]).map(([m, n]) => {
+    const e = st.err_by_model[m] || 0;
+    return `<tr><td class="mono">${esc(m)}</td><td>${n}</td><td>${e ? `<span class="pill err">${e} 失败</span>` : '<span class="pill ok">正常</span>'}</td></tr>`;
+  }).join("");
+  $("ovModels").innerHTML = `<table><tr><th>模型</th><th>请求</th><th>状态</th></tr>${rows || "<tr><td colspan=3>暂无请求</td></tr>"}</table>`;
+  $("ovProto").innerHTML =
+    `<div class="kv">${Object.entries(st.by_proto).map(([k,v]) => `<div class="k">${esc(k)}</div><div>${v}</div>`).join("")}</div>
+     <div style="margin-top:10px" class="kv">${Object.entries(st.by_account).map(([k,v]) => `<div class="k">${esc(k)}</div><div>${v} 次</div>`).join("")}</div>`;
+  $("ovInfo").innerHTML = `
+    <div class="k">运行时长</div><div>${Math.floor(h.uptime/3600)}h ${Math.floor(h.uptime%3600/60)}m</div>
+    <div class="k">临时会话</div><div>${h.ephemeral ? "开启（客户端不留对话）" : "关闭"}</div>
+    <div class="k">提示词</div><div>${esc(h.prompt_mode)}</div>
+    <div class="k">近 1 小时</div><div>${st.recent_1h} 次请求</div>
+    <div class="k">日志窗口</div><div>${esc(st.window)}</div>`;
+  const accs = (ck.accounts || []);
+  $("ovCheckin").innerHTML = accs.length ? accs.map(a => `
+    <div class="kv" style="margin-bottom:8px">
+      <div class="k">${esc(a.account)}</div>
+      <div>${a.signed_today ? `<span class="pill ok">已签 +${a.today_reward}</span> ${esc(a.today_time)}` : `<span class="pill warn">未签</span>`}
+        · 额度 ${a.incentive_used_percent}%</div></div>`).join("")
+    : "暂无账号";
+}
+
+/* ---------------- 账号 ---------------- */
+async function loadAccounts() {
+  const st = await api("/admin/status");
+  const accs = st.pool.accounts || [];
+  $("accCount").textContent = `${accs.length} 个账号 · 最小间隔 ${st.pool.min_interval}s`;
+  $("accTable").innerHTML = `<tr><th>名称</th><th>状态</th><th>失败</th><th>风控</th><th>device_id</th><th>Cookie</th><th>冷却</th><th>最近错误</th><th></th></tr>` +
+    accs.map(a => `<tr>
+      <td class="mono">${esc(a.name)}</td><td>${pill(a.state)}</td>
+      <td>${a.failures}</td><td>${a.limit_hits}</td>
+      <td class="mono">${esc(a.device_id)}</td><td>${a.cookies}</td>
+      <td>${a.cooldown_left ? a.cooldown_left + "s" : "-"}</td>
+      <td class="mono" style="max-width:220px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap">${esc(a.last_error || "")}</td>
+      <td style="white-space:nowrap">
+        <button class="sm alt" onclick="toggleAcc('${esc(a.name)}', ${a.state === "disabled"})">${a.state === "disabled" ? "启用" : "停用"}</button>
+        <button class="sm alt" onclick="delAcc('${esc(a.name)}')">移除</button>
+      </td></tr>`).join("") || "<tr><td colspan=9>号池为空</td></tr>";
+}
+async function toggleAcc(name, disabled) {
+  await api("/admin/accounts/disable", {method:"POST", body: JSON.stringify({name, disabled: !disabled})});
+  loadAccounts();
+}
+async function delAcc(name) {
+  if (!confirm("移除账号 " + name + "？")) return;
+  await api("/admin/accounts?name=" + encodeURIComponent(name), {method:"DELETE"});
+  loadAccounts();
+}
+async function resetLimits() { await api("/admin/limits/reset", {method:"POST", body:"{}"}); loadAccounts(); }
+async function refreshCdp() {
+  const j = await api("/admin/accounts/refresh", {method:"POST", body:"{}"});
+  alert(j.ok ? `已刷新：${j.device_id}（${j.cookies} Cookie）` : "失败：" + (j.error?.message || ""));
+  loadAccounts();
+}
+
+/* ---------------- 登录 ---------------- */
+let cdpPoll = null;
+async function cdpImport() {
+  $("btnCdp").disabled = true; $("cdpOut").classList.remove("hidden");
+  $("cdpOut").textContent = "正在连接豆包客户端…";
+  try {
+    const j = await api("/login/cdp", {method:"POST", body:"{}"});
+    if (cdpPoll) clearInterval(cdpPoll);
+    cdpPoll = setInterval(async () => {
+      const st = await api("/login/status?id=" + encodeURIComponent(j.id));
+      $("cdpOut").textContent = `[${st.status}] ${st.message}`;
+      if (st.status === "success" || st.status === "failed") {
+        clearInterval(cdpPoll); $("btnCdp").disabled = false;
+        if (st.status === "success") $("cdpOut").textContent += `\n\ndevice_id = ${st.device_id}\ncookies = ${st.cookies}`;
+        loadAccounts();
+      }
+    }, 1200);
+  } catch (e) {
+    $("cdpOut").textContent = "失败：" + e.message; $("btnCdp").disabled = false;
+  }
+}
+async function genQr() {
+  const j = await api("/login/qr", {method:"POST", body:"{}"});
+  $("qrBox").classList.remove("hidden");
+  $("qrOut").textContent = `[${j.status}] ${j.message}`;
+  if (j.qrcode_png) $("qrImg").src = j.qrcode_png;
+}
+
+/* ---------------- 签到 ---------------- */
+async function loadCheckin() {
+  const j = await api("/admin/checkin");
+  const accs = j.accounts || [];
+  $("ckSched").textContent = (j.state && Object.keys(j.state).length) ? "" : "";
+  $("ckTable").innerHTML = `<tr><th>账号</th><th>今日</th><th>奖励</th><th>时间</th><th>订阅</th><th>活动额度</th></tr>` +
+    accs.map(a => a.error ? `<tr><td>${esc(a.account)}</td><td colspan=5><span class="pill err">${esc(a.error)}</span></td></tr>` : `<tr>
+      <td class="mono">${esc(a.account)}</td>
+      <td>${a.signed_today ? pill("already") : pill("failed").replace("失败","未签")}</td>
+      <td>+${a.today_reward}</td><td>${esc(a.today_time || "-")}</td>
+      <td>${esc(a.subscription || "-")}</td>
+      <td><div class="bar"><i style="width:${100 - a.incentive_used_percent}%"></i></div><span class="hint">已用 ${a.incentive_used_percent}%</span></td></tr>`).join("")
+    || "<tr><td colspan=6>暂无账号</td></tr>";
+  const hist = Object.entries(j.state || {}).map(([k, v]) => {
+    const last = (v.history || []).slice(-3);
+    return `${k}:\n` + last.map(h => `  ${h.date}  ${h.status}  +${h.reward}  ${h.message}`).join("\n");
+  }).join("\n\n");
+  $("ckHist").textContent = hist || "（无历史）";
+}
+async function runCheckin() {
+  const j = await api("/admin/checkin", {method:"POST", body:"{}"});
+  const lines = (j.results || []).map(r => `${r.account}: ${r.status} ${r.message}`);
+  alert(j.ok ? "签到完成：\n" + lines.join("\n") : "部分失败：\n" + lines.join("\n"));
+  loadCheckin();
+}
+
+/* ---------------- 模型 ---------------- */
+async function loadModels() {
+  const j = await api("/v1/models");
+  const cat = j.catalog || {};
+  $("mdlSrc").textContent = `来源 ${cat.source} · ${cat.count} 个`;
+  const rows = (j.data || []).filter(m => !m.id.endsWith("-think")).map(m => `<tr>
+    <td class="mono">${esc(m.id)}</td><td class="mono">${esc(m.slug || "")}</td>
+    <td>${Math.round((m.context_length||0)/1000)}k</td>
+    <td class="mono">${esc(m.memory_profile || "-")}</td>
+    <td>${(m.tags||[]).map(t => `<span class="pill dim">${esc(t)}</span>`).join(" ")}</td></tr>`).join("");
+  $("mdlTable").innerHTML = `<tr><th>显示名（= API id）</th><th>slug</th><th>窗口</th><th>profile</th><th>标签</th></tr>` + rows;
+}
+async function refreshModels() {
+  const j = await api("/admin/models/refresh", {method:"POST", body:"{}"});
+  alert(j.ok ? `已刷新：${j.message}` : "失败：" + j.message);
+  loadModels(); fillBenchModels();
+}
+
+/* ---------------- 日志 ---------------- */
+let LOGS = [], EPH = [];
+async function loadLogs() {
+  const j = await api("/admin/logs");
+  LOGS = j.logs || []; EPH = j.ephemeral || [];
+  $("ephCount").textContent = EPH.length;
+  renderLogs();
+}
+function renderLogs() {
+  const f = $("logFilter").value;
+  const rows = LOGS.filter(x => !f || x.status === f).slice().reverse().map(x => `<tr>
+    <td class="mono">${fmtT(x.t)}</td><td class="mono">${esc(x.proto || "openai-chat")}</td>
+    <td class="mono">${esc(x.model || "-")}</td>
+    <td>${x.status === "ok" ? '<span class="pill ok">ok</span>' : `<span class="pill err" title="${esc(x.err||"")}">err</span>`}</td>
+    <td>${x.chars ?? 0}</td><td>${x.ms ?? 0}ms</td>
+    <td class="mono">${esc(x.account || "-")}</td>
+    <td class="mono" style="max-width:140px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap" title="${esc(x.conv||"")}">${esc(x.conv || "-")}</td></tr>`).join("");
+  $("logTable").innerHTML = `<tr><th>时间</th><th>协议</th><th>模型</th><th>状态</th><th>字符</th><th>耗时</th><th>账号</th><th>会话</th></tr>` +
+    (rows || "<tr><td colspan=8>暂无请求</td></tr>");
+}
+
+/* ---------------- 测试台 ---------------- */
+let benchAbort = null;
+async function fillBenchModels() {
+  const j = await api("/v1/models");
+  $("bModel").innerHTML = (j.data || []).map(m => `<option value="${esc(m.id)}">${esc(m.id)}</option>`).join("");
+  $("bModel").value = "DeepSeek V4.1 Flash";
+}
+function loadBench() { fillBenchModels(); }
+async function benchSend() {
+  const model = $("bModel").value, effort = $("bEffort").value, msg = $("bMsg").value.trim();
+  if (!msg) return;
+  $("bOut").textContent = ""; $("bSend").disabled = true; $("bStop").classList.remove("hidden");
+  const t0 = performance.now(); let first = 0, chars = 0, think = 0;
+  const ctl = new AbortController(); benchAbort = ctl;
+  try {
+    const r = await fetch("/v1/chat/completions", {
+      method: "POST",
+      headers: Object.assign({"content-type":"application/json"},
+        KEY ? {authorization: "Bearer " + KEY} : {}),
+      signal: ctl.signal,
+      body: JSON.stringify({model, reasoning_effort: Number(effort), stream: true,
+        messages: [{role:"user", content: msg}]}),
+    });
+    if (!r.ok) { const j = await r.json().catch(() => ({}));
+      $("bOut").textContent = "HTTP " + r.status + " " + JSON.stringify(j.error || j); return; }
+    const rd = r.body.getReader(); const dec = new TextDecoder(); let buf = "";
+    while (true) {
+      const {done, value} = await rd.read(); if (done) break;
+      buf += dec.decode(value, {stream:true}); let i;
+      while ((i = buf.indexOf("\n\n")) >= 0) {
+        const frame = buf.slice(0, i); buf = buf.slice(i + 2);
+        for (const ln of frame.split("\n")) {
+          if (!ln.startsWith("data: ")) continue;
+          const p = ln.slice(6); if (p === "[DONE]") continue;
+          try { const o = JSON.parse(p);
+            if (o.error) { $("bOut").innerHTML += `\n<span style="color:var(--err)">[错误] ${esc(JSON.stringify(o.error))}</span>`; continue; }
+            const d = (o.choices?.[0]?.delta) || {};
+            if (d.reasoning_content) { think += d.reasoning_content.length;
+              $("bOut").innerHTML += `<span class="u">${esc(d.reasoning_content)}</span>`; }
+            if (d.content) { if (!first) first = performance.now() - t0;
+              chars += d.content.length;
+              $("bOut").innerHTML += `<span class="tk">${esc(d.content)}</span>`;
+              $("bOut").scrollTop = $("bOut").scrollHeight; }
+          } catch {}
+        }
+      }
+    }
+    $("bMeta").textContent = `首字 ${(first/1000).toFixed(1)}s · 正文 ${chars} 字 · 思考摘要 ${think} 字 · 总 ${(performance.now()-t0)/1000 < 1 ? "<1" : ((performance.now()-t0)/1000).toFixed(1)}s`;
+  } catch (e) {
+    if (e.name !== "AbortError") $("bOut").textContent += "\n[异常] " + e.message;
+  } finally {
+    $("bSend").disabled = false; $("bStop").classList.add("hidden"); benchAbort = null;
+  }
+}
+function benchStop() { if (benchAbort) benchAbort.abort(); }
+
+/* ---------------- 设置 ---------------- */
+const SET_FIELDS = {
+  prompt_mode: "s_prompt_mode", prompt_file: "s_prompt_file",
+  default_model: "s_default_model", default_reasoning_effort: "s_default_reasoning_effort",
+  ephemeral: "s_ephemeral", checkin_enabled: "s_checkin_enabled",
+  checkin_hours: "s_checkin_hours", checkin_scene: "s_checkin_scene",
+  min_interval: "s_min_interval", verify_max_retries: "s_verify_max_retries",
+  admin_loopback_only: "s_admin_loopback_only",
+};
+async function loadSettings() {
+  const j = await api("/admin/settings");
+  const c = j.config || {};
+  for (const [k, id] of Object.entries(SET_FIELDS)) {
+    const el = $(id); if (!el) continue;
+    const v = c[k];
+    if (el.tagName === "SELECT") el.value = (v === true ? "1" : v === false ? "0" : String(v ?? ""));
+    else el.value = v ?? "";
+  }
+  $("setNeedRestart").textContent = j.loaded_from_file
+    ? `配置文件：${j.config_file}` : `尚未生成配置文件，保存后写入 ${j.config_file}`;
+  $("setRaw").textContent = JSON.stringify(c, null, 2);
+}
+async function saveSettings() {
+  const updates = {};
+  for (const [k, id] of Object.entries(SET_FIELDS)) {
+    const el = $(id); if (!el) continue;
+    let v = el.value;
+    if (["ephemeral","checkin_enabled","admin_loopback_only"].includes(k)) v = v === "1";
+    else if (["default_reasoning_effort","verify_max_retries"].includes(k)) v = Number(v);
+    else if (k === "min_interval") v = Number(v);
+    else if (k === "checkin_hours") v = v.split(",").map(x => x.trim()).filter(Boolean);
+    updates[k] = v;
+  }
+  const key = $("s_api_key").value.trim();
+  if (key) updates.api_key = key;
+  const j = await api("/admin/settings", {method:"POST", body: JSON.stringify({updates})});
+  $("setMsg").textContent = `已保存。热生效 ${j.applied_hot.length} 项` +
+    (j.need_restart.length ? `；需重启：${j.need_restart.join(", ")}` : "");
+  $("s_api_key").value = "";
+  loadSettings();
+}
+
+/* ---------------- 启动 ---------------- */
+async function boot() {
+  try {
+    const h = await api("/health");
+    $("auth").classList.add("hidden"); $("app").classList.remove("hidden");
+    $("verInfo").textContent = `端口 ${h.port || "-"} · ${h.models} 模型`;
+    loadOverview(); loadAccounts(); fillBenchModels();
+    setInterval(() => { if (!$("v-overview").classList.contains("hidden")) loadOverview(); }, 15000);
+  } catch (e) { /* showAuth 已由 api() 触发 */ }
+}
+boot();
+</script>
+</body></html>
