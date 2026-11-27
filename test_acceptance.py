@@ -6,7 +6,7 @@ import time
 
 import requests
 
-BASE = "http://127.0.0.1:9090"
+BASE = "http://127.0.0.1:7866"
 
 # 默认模型从服务端动态目录取（不硬编码）
 try:

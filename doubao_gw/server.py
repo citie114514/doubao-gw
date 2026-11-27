@@ -49,7 +49,7 @@ from .protocol import canonical
 CFG.load()
 API_KEY = str(CFG.get("api_key") or "")
 HOST = os.environ.get("DOUBAO_HOST", str(CFG.get("host") or "127.0.0.1"))
-PORT = int(os.environ.get("DOUBAO_PORT", CFG.get("port") or 9090))
+PORT = int(os.environ.get("DOUBAO_PORT", CFG.get("port") or 7866))
 DEFAULT_MODEL = str(CFG.get("default_model") or "")
 
 PROMPT_MODE = str(CFG.get("prompt_mode") or "passthrough")

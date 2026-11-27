@@ -9,7 +9,7 @@ import time
 
 import requests
 
-BASE = "http://127.0.0.1:9090"
+BASE = "http://127.0.0.1:7866"
 OK, FAIL = [], []
 
 

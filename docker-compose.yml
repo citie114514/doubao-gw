@@ -3,7 +3,7 @@
 # 快速开始：
 #   1. cp .env.example .env         # 填 API key 等
 #   2. docker compose up -d
-#   3. 打开 http://127.0.0.1:9090/health
+#   3. 打开 http://127.0.0.1:7866/health
 #
 # 首次需要导入凭据（容器里没有豆包客户端，必须从宿主机采集后拷入）：
 #   python -m doubao_gw.identity --save       # 在宿主机跑，生成 data/accounts.json
@@ -21,11 +21,11 @@ services:
     container_name: doubao-gw
     restart: unless-stopped
     ports:
-      - "${DOUBAO_PUBLISH:-127.0.0.1:9090}:9090"
+      - "${DOUBAO_PUBLISH:-127.0.0.1:7866}:7866"
     environment:
       TZ: ${TZ:-Asia/Shanghai}
       DOUBAO_HOST: 0.0.0.0
-      DOUBAO_PORT: 9090
+      DOUBAO_PORT: 7866
       # 认证：留空=不鉴权；any=接受任意非空；或填固定 key
       DOUBAO_API_KEY: ${DOUBAO_API_KEY:-}
       DOUBAO_DEFAULT_MODEL: ${DOUBAO_DEFAULT_MODEL:-}
@@ -48,7 +48,7 @@ services:
       # 可选：自定义提示词
       - ./config:/app/config
     healthcheck:
-      test: ["CMD", "curl", "-fsS", "http://127.0.0.1:9090/health"]
+      test: ["CMD", "curl", "-fsS", "http://127.0.0.1:7866/health"]
       interval: 30s
       timeout: 5s
       start_period: 20s

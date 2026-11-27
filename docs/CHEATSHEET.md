@@ -13,7 +13,7 @@ _CHAT_APP_.PREFETCHED_DATA.chat_layout.actionBarBriefList
 
 ```bash
 # 刷新（启动时自动跑一次）
-curl -X POST http://127.0.0.1:9090/admin/models/refresh -d '{}'
+curl -X POST http://127.0.0.1:7866/admin/models/refresh -d '{}'
 python -c "from doubao_gw.models import CATALOG; print(CATALOG.refresh())"
 ```
 
@@ -108,9 +108,9 @@ python -m doubao_gw.checkin status
 python -m doubao_gw.checkin run
 
 # 运维
-curl http://127.0.0.1:9090/admin/status
-curl -X POST http://127.0.0.1:9090/admin/models/refresh -d '{}'
-curl -X POST http://127.0.0.1:9090/admin/limits/reset -d '{}'
+curl http://127.0.0.1:7866/admin/status
+curl -X POST http://127.0.0.1:7866/admin/models/refresh -d '{}'
+curl -X POST http://127.0.0.1:7866/admin/limits/reset -d '{}'
 ```
 
 ---
@@ -127,7 +127,7 @@ docker compose up -d
 
 ```bash
 # GHCR
-docker run -d --name doubao-gw -p 127.0.0.1:9090:9090 \
+docker run -d --name doubao-gw -p 127.0.0.1:7866:7866 \
   -e DOUBAO_ADMIN_LOOPBACK_ONLY=0 \
   -v ./data:/app/data \
   ghcr.io/citie114514/doubao-gw:latest

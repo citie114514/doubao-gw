@@ -608,10 +608,10 @@ Body:   {}
 python -m doubao_gw.identity --save
 
 # 2. 起网关
-python -m doubao_gw --port 9090
+python -m doubao_gw --port 7866
 
 # 3. 调用
-curl http://127.0.0.1:9090/v1/chat/completions \
+curl http://127.0.0.1:7866/v1/chat/completions \
   -H "Content-Type: application/json" \
   -d '{"model":"deepseek-v4-flash","messages":[{"role":"user","content":"你好"}]}'
 ```

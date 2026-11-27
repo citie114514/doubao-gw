@@ -40,7 +40,7 @@
 
 ## 管理面板
 
-浏览器打开 `http://127.0.0.1:9090/panel`（容器部署为 `http://<设备IP>:7865/panel`）。
+浏览器打开 `http://127.0.0.1:7866/panel`（容器部署为 `http://<设备IP>:7865/panel`）。
 
 八个视图，对齐 workbuddy2api 面板并按豆包差异裁剪：
 
@@ -128,7 +128,7 @@ model="person-deepseek-v4-1-flash-261017"      # 上游原始 key
 手动刷新：
 
 ```bash
-curl -X POST http://127.0.0.1:9090/admin/models/refresh
+curl -X POST http://127.0.0.1:7866/admin/models/refresh
 python -c "from doubao_gw.models import CATALOG; print(CATALOG.refresh())"
 ```
 
@@ -141,7 +141,7 @@ python -c "from doubao_gw.models import CATALOG; print(CATALOG.refresh())"
 ```bash
 cp .env.example .env          # 按需改 API key 等
 docker compose up -d
-curl http://127.0.0.1:9090/health
+curl http://127.0.0.1:7866/health
 ```
 
 **首次必须导入凭据**（容器里没有豆包客户端，CDP 采集只能在宿主机跑）：
@@ -161,7 +161,7 @@ curl http://127.0.0.1:9090/health
 ```bash
 mkdir -p data config
 docker run -d --name doubao-gw \
-  -p 127.0.0.1:9090:9090 \
+  -p 127.0.0.1:7866:7866 \
   -e TZ=Asia/Shanghai \
   -e DOUBAO_ADMIN_LOOPBACK_ONLY=0 \
   -v ./data:/app/data -v ./config:/app/config \
@@ -222,12 +222,12 @@ python run.py
 
 ```
 ======================================================================
-  doubao-gw 已启动   http://127.0.0.1:9090
+  doubao-gw 已启动   http://127.0.0.1:7866
 ----------------------------------------------------------------------
   三协议端点（同一管道，选号/熔断/用量全部继承）：
-    OpenAI Chat        http://127.0.0.1:9090/v1/chat/completions
-    OpenAI Responses   http://127.0.0.1:9090/v1/responses         (Codex 直连)
-    Anthropic Messages http://127.0.0.1:9090/v1/messages          (Claude Code 直连)
+    OpenAI Chat        http://127.0.0.1:7866/v1/chat/completions
+    OpenAI Responses   http://127.0.0.1:7866/v1/responses         (Codex 直连)
+    Anthropic Messages http://127.0.0.1:7866/v1/messages          (Claude Code 直连)
 ----------------------------------------------------------------------
   API key      (未设置，无需认证)
   提示词透传   passthrough
@@ -251,7 +251,7 @@ python run.py
 
 ```python
 from openai import OpenAI
-c = OpenAI(base_url="http://127.0.0.1:9090/v1", api_key="any")
+c = OpenAI(base_url="http://127.0.0.1:7866/v1", api_key="any")
 r = c.chat.completions.create(model="DeepSeek V4.1 Flash",
                               messages=[{"role": "user", "content": "你好"}])
 print(r.choices[0].message.content)
@@ -266,14 +266,14 @@ model = "DeepSeek V4.1 Flash"
 wire_api = "responses"
 
 [model_providers.doubao]
-base_url = "http://127.0.0.1:9090/v1"
+base_url = "http://127.0.0.1:7866/v1"
 env_key = "DOUBAO_API_KEY"
 ```
 
 **Claude Code（Anthropic）**
 
 ```bash
-export ANTHROPIC_BASE_URL=http://127.0.0.1:9090
+export ANTHROPIC_BASE_URL=http://127.0.0.1:7866
 export ANTHROPIC_AUTH_TOKEN=any          # 或 ANTHROPIC_API_KEY 走 x-api-key
 export ANTHROPIC_MODEL="DeepSeek V4.1 Flash"
 claude
@@ -362,8 +362,8 @@ python -m doubao_gw.checkin status
 python -m doubao_gw.checkin run
 
 # 或走 HTTP
-curl http://127.0.0.1:9090/admin/checkin
-curl -X POST http://127.0.0.1:9090/admin/checkin -d '{}'
+curl http://127.0.0.1:7866/admin/checkin
+curl -X POST http://127.0.0.1:7866/admin/checkin -d '{}'
 ```
 
 服务启动时自动挂每日定点签到（`DOUBAO_CHECKIN_HOURS`，默认 9 点），
@@ -416,7 +416,7 @@ POST /alice/ug/campaign/quota/records/
 | 变量 | 默认 | 说明 |
 |---|---|---|
 | `DOUBAO_HOST` | `127.0.0.1` | 监听地址 |
-| `DOUBAO_PORT` | `9090` | 监听端口 |
+| `DOUBAO_PORT` | `7866` | 监听端口 |
 | `DOUBAO_API_KEY` | 空 | Bearer / x-api-key。空=不鉴权，`any`=接受任意非空 |
 | `DOUBAO_DEFAULT_MODEL` | 空（跟随目录默认） | 未指定 model 时用；可填显示名/slug/key |
 | `DOUBAO_PROMPT_MODE` | `passthrough` | `passthrough` / `append` / `custom` / `drop` |

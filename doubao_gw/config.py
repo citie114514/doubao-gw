@@ -45,7 +45,9 @@ _DEFAULTS: dict[str, Any] = {
     "verify_max_retries": int(os.environ.get("DOUBAO_VERIFY_RETRIES", "6")),
     # ---- 装配期（保存后提示重启）----
     "host": os.environ.get("DOUBAO_HOST", "127.0.0.1"),
-    "port": int(os.environ.get("DOUBAO_PORT", "9090")),
+    # ⚠ 不要用 9090：那是 mihomo external-controller 的默认端口（谁先起谁占）。
+    #    7866 与容器家族对齐：wb2api 7863 / llm_gateway 7864 / doubao-gw(容器) 7865 / 本机 7866
+    "port": int(os.environ.get("DOUBAO_PORT", "7866")),
 }
 
 # 热改白名单：面板只能改这些；其余视为装配期字段
