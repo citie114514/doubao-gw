@@ -109,6 +109,9 @@ def clamp_effort_str(v, default=EFFORT_FAST):
 # 分类目的：verify 是"人要做一件事"，auth 是"要重新登录"，两者都不能靠重试解决。
 
 ERR_RATE_LIMITED = "710022004"
+# 710022002「当前服务访问频繁」= 访问频率限制（与 710022004 风控验证不同：
+# 它确实是请求打太快/太密，冷却久一点、不要当风控重试，也不要停用账号）
+ERR_FREQ_LIMITED = "710022002"
 ERR_INVALID_PARAM = "710020202"
 ERR_AUTH = ("710020101", "710020102", "710020103", "10001")
 
@@ -127,6 +130,8 @@ def classify_error(code: str, msg: str, detail: str = "") -> str:
     c = str(code or "")
     m = (msg or "").lower()
     d = (detail or "").lower()
+    if c == ERR_FREQ_LIMITED or ERR_FREQ_LIMITED in (msg or "") or "访问频繁" in (msg or ""):
+        return "freq"
     if c == ERR_RATE_LIMITED or ERR_RATE_LIMITED in (msg or "") or "rate limit" in m:
         # decision 里带 type=verify 时更明确，但该错误码本身就是风控验证
         return "verify"

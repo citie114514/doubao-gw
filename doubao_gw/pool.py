@@ -30,11 +30,46 @@ from .protocol import Workspace, classify_error
 
 DATA_DIR = Path(__file__).resolve().parent.parent / "data"
 ACCOUNTS_FILE = DATA_DIR / "accounts.json"
+DEVICES_FILE = DATA_DIR / "devices.json"
+
+
+def independent_device(name: str) -> str:
+    """独立模式下每个账号绑定的**稳定**设备号（19 位数字，与客户端同形）。
+
+    为什么要独立设备号（2026-12-01 实测）：
+      沿用客户端采集的 device_id 时，后端会认为该设备在线/可下发 agent 任务，
+      于是部分请求走「等工作端」路径 —— 客户端不在线就干等到 ~60s 超时，
+      表现为首字 63s（3 次抽样 6.7s / 64.5s / 6.3s 的双峰）。
+      换成不绑定任何客户端的设备号后，3 次抽样 3.6s / 3.3s / 2.5s，稳定快路径。
+    代价：该账号不再具备「在本机执行 agent 命令」的通道（这正是独立模式的目的）。
+    """
+    import random
+    m: dict[str, str] = {}
+    if DEVICES_FILE.exists():
+        try:
+            m = json.loads(DEVICES_FILE.read_text(encoding="utf-8")) or {}
+        except Exception:
+            m = {}
+    got = str(m.get(name) or "")
+    if not (got.isdigit() and len(got) == 19):
+        got = "".join([str(random.randint(1, 9))] +
+                      [str(random.randint(0, 9)) for _ in range(18)])
+        m[name] = got
+        try:
+            DEVICES_FILE.parent.mkdir(parents=True, exist_ok=True)
+            DEVICES_FILE.write_text(json.dumps(m, ensure_ascii=False, indent=2),
+                                    encoding="utf-8")
+            os.chmod(DEVICES_FILE, 0o600)
+        except Exception:
+            pass
+    return got
 
 MAX_FAILURES = 5
 COOLDOWN_GENERIC = 15.0
 # 风控命中后的冷却：很短，只是避免同一瞬间连撞
 VERIFY_COOLDOWN = 3.0
+# 访问频繁（710022002）冷却：比风控长，避免越打越限
+FREQ_COOLDOWN = 15.0
 
 
 class Pool:
@@ -153,6 +188,13 @@ class Pool:
         now = time.time()
         account.failures += 1
         account.last_error = err[:300]
+
+        if kind == "freq":
+            # 访问频繁：只做冷却，不累计惩罚也不停用；冷却期内请求会换号/等冷却
+            self._limit_hits[account.name] = self._limit_hits.get(account.name, 0) + 1
+            account.cooldown_until = now + FREQ_COOLDOWN
+            account.failures = min(account.failures, MAX_FAILURES - 1)
+            return "freq"
 
         if kind == "verify":
             # 风控临时拦截：短冷却，不累计惩罚，不停用
@@ -280,6 +322,12 @@ class Pool:
             )
             if not ident.device_id or not ident.cookies:
                 continue
+            try:
+                from .config import CFG
+                if str(CFG.get("device_mode", "independent")) == "independent":
+                    ident.device_id = independent_device(d.get("name", "default"))
+            except Exception:
+                pass
             wsd = d.get("workspace") or {}
             ws = Workspace(
                 device_name=wsd.get("device_name", "DESKTOP-DOUBAO"),

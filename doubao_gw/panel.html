@@ -217,6 +217,13 @@ label b{color:var(--fg);font-weight:600}
       <div class="grid g2">
         <div class="card">
           <h3>对话与提示词</h3>
+          <label><b>设备号模式</b> independent=用稳定随机设备号（不依赖桌面客户端，
+            实测首字 ~3s）；client=沿用客户端 device_id（可支持本机 agent 执行，
+            但客户端离线时会等工作端超时 ~60s）</label>
+          <select id="s_device_mode">
+            <option value="independent">independent · 独立（推荐，不依赖客户端）</option>
+            <option value="client">client · 绑定客户端</option>
+          </select>
           <label><b>提示词模式</b> passthrough=透传客户端 system</label>
           <select id="s_prompt_mode">
             <option value="passthrough">passthrough · 透传（推荐）</option>
@@ -539,6 +546,7 @@ function benchStop() { if (benchAbort) benchAbort.abort(); }
 
 /* ---------------- 设置 ---------------- */
 const SET_FIELDS = {
+  device_mode: "s_device_mode",
   prompt_mode: "s_prompt_mode", prompt_file: "s_prompt_file",
   default_model: "s_default_model", default_reasoning_effort: "s_default_reasoning_effort",
   ephemeral: "s_ephemeral", checkin_enabled: "s_checkin_enabled",

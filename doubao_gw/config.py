@@ -44,6 +44,9 @@ _DEFAULTS: dict[str, Any] = {
     "admin_loopback_only": os.environ.get("DOUBAO_ADMIN_LOOPBACK_ONLY", "1") != "0",
     "verify_max_retries": int(os.environ.get("DOUBAO_VERIFY_RETRIES", "6")),
     "input_char_budget": int(os.environ.get("DOUBAO_INPUT_CHAR_BUDGET", "180000")),
+    # device_mode: independent = 用稳定随机设备号（不依赖桌面客户端，实测快且稳）
+    #              client      = 沿用客户端采集的 device_id（可支持本机 agent 执行）
+    "device_mode": os.environ.get("DOUBAO_DEVICE_MODE", "independent"),
     # ---- 装配期（保存后提示重启）----
     "host": os.environ.get("DOUBAO_HOST", "127.0.0.1"),
     # ⚠ 不要用 9090：那是 mihomo external-controller 的默认端口（谁先起谁占）。
@@ -56,7 +59,7 @@ HOT_KEYS = {
     "api_key", "default_model", "default_reasoning_effort", "prompt_mode",
     "prompt_file", "ephemeral", "checkin_enabled", "checkin_hours",
     "checkin_scene", "min_interval", "admin_loopback_only", "verify_max_retries",
-    "input_char_budget",
+    "input_char_budget", "device_mode",
 }
 
 EFFORT_MIN, EFFORT_MAX = 0, 5
@@ -143,6 +146,8 @@ class Config:
                     v = max(0, min(10, int(v or 0)))
                 elif k == "input_char_budget":
                     v = max(1000, int(v or 180000))
+                elif k == "device_mode":
+                    v = "client" if str(v) == "client" else "independent"
                 self._values[k] = v
 
             DATA_DIR.mkdir(parents=True, exist_ok=True)

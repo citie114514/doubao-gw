@@ -149,6 +149,18 @@ class Handler(BaseHTTPRequestHandler):
         # Anthropic SDK 标准走 x-api-key
         if not token:
             token = (self.headers.get("x-api-key") or "").strip()
+        # 浏览器直开面板：地址栏没法带 Authorization 头，支持三种等价入口
+        #   ?key=xxx  /  cookie: dgw_key=xxx  /  面板内 JS 存的 cookie
+        if not token:
+            q = parse_qs(urlparse(self.path).query)
+            token = (q.get("key") or q.get("api_key") or [""])[0].strip()
+        if not token:
+            ck = self.headers.get("Cookie") or ""
+            for part in ck.split(";"):
+                k, _, v = part.strip().partition("=")
+                if k == "dgw_key":
+                    token = v.strip()
+                    break
         if API_KEY == "any":
             return bool(token)
         return token == API_KEY
@@ -202,7 +214,9 @@ class Handler(BaseHTTPRequestHandler):
         if p == "/panel" or p == "/panel/":
             if not self._auth_ok():
                 return self._json({"auth_required": True, "authenticated": False})
-            return self._panel_page()
+            # 用 ?key= 进来过就种 cookie：后续面板内跳转与刷新不用再带 key
+            q = parse_qs(urlparse(self.path).query)
+            return self._panel_page(bool(q.get("key") or q.get("api_key")))
 
         if p == "/admin/settings":
             if not self._auth_ok():
@@ -368,12 +382,15 @@ class Handler(BaseHTTPRequestHandler):
 
     # -------------------------------------------------- 面板
 
-    def _panel_page(self) -> None:
+    def _panel_page(self, set_key_cookie: bool = False) -> None:
         import pathlib
         f = pathlib.Path(__file__).resolve().parent / "panel.html"
         raw = f.read_bytes() if f.exists() else             "<h1>panel.html 缺失</h1>".encode("utf-8")
         self.send_response(200)
         self.send_header("Content-Type", "text/html; charset=utf-8")
+        if set_key_cookie:
+            self.send_header("Set-Cookie",
+                             f"dgw_key={API_KEY}; Path=/; Max-Age=2592000; SameSite=Lax")
         self.send_header("Content-Length", str(len(raw)))
         self.send_header("Cache-Control", "no-store")
         self.end_headers()

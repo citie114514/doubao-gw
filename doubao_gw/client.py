@@ -111,11 +111,15 @@ class DoubaoClient:
         attempt = 0
         budget = INPUT_CHAR_BUDGET
         shrink = 0
+        idle_retry = 0
+        freq_retry = 0
         while True:
             state = StreamState()
             emitted = False
             verify_hit = False
             oversize_hit = False
+            idle_hit = False
+            freq_hit = False
             try:
                 for chunk in self._stream_once(
                     text, model, conversation_id=conversation_id,
@@ -124,12 +128,22 @@ class DoubaoClient:
                     char_budget=budget,
                 ):
                     if chunk.kind == "error":
-                        if "710022004" in (chunk.error or "") and not emitted:
+                        e_txt = chunk.error or ""
+                        if "710022004" in e_txt and not emitted:
                             verify_hit = True
                             break
-                        if "710020202" in (chunk.error or "") and not emitted \
+                        if "710020202" in e_txt and not emitted \
                                 and len(text) > 40_000 and shrink < 2:
                             oversize_hit = True
+                            break
+                        # 710022002「当前服务访问频繁」= 真的打太快，退避重发
+                        if ("710022002" in e_txt or "访问频繁" in e_txt) \
+                                and not emitted and freq_retry < 2:
+                            freq_hit = True
+                            break
+                        if "未产出任何正文" in e_txt and not emitted \
+                                and idle_retry < 2:
+                            idle_hit = True
                             break
                         emitted = True
                         yield chunk
@@ -144,10 +158,28 @@ class DoubaoClient:
                 elif "710020202" in msg and not emitted \
                         and len(text) > 40_000 and shrink < 2:
                     oversize_hit = True
+                elif ("710022002" in msg or "访问频繁" in msg) \
+                        and not emitted and freq_retry < 2:
+                    freq_hit = True
                 elif "未产出任何正文" in msg and not emitted and idle_retry < 2:
                     idle_hit = True
                 elif not emitted:
                     raise
+
+            if freq_hit and not emitted and freq_retry < 2:
+                freq_retry += 1
+                self.account.last_error = (
+                    f"710022002 访问频繁，退避重发 #{freq_retry}"
+                )
+                time.sleep(2.0 * freq_retry)
+                continue
+
+            if idle_hit and not emitted and idle_retry < 2:
+                idle_retry += 1
+                self.account.last_error = (
+                    f"上游卡死（无产出），空闲看门狗重发 #{idle_retry}"
+                )
+                continue
 
             if oversize_hit and not emitted and shrink < 2:
                 shrink += 1
