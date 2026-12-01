@@ -59,6 +59,11 @@ EFFORT_DEEP = "5"
 # 超限报 710020202 "common invalid param" 而非友好的上下文超限错误。
 # 10 万字符实测可用、24 万实测必炸，缺省给 18 万（留输出与 system 余量）。
 DEFAULT_CHAR_BUDGET = 180_000
+# 输入预算还要受**模型窗口**约束：不同模型窗口不同（300k / 256k），
+# 按窗口比例取值再与固定预算取小。0.6 是实测出来的安全线：
+# 300000 * 0.6 = 180000（正好是我们测到可用的字符数），
+# 240000 字符（≈0.8 倍）会触发 710020202。256k 模型自动收紧到 ~153k。
+INPUT_WINDOW_RATIO = 0.6
 
 # 正文空闲看门狗：豆包 SSE 有 HEARTBEAT 心跳帧，上游"卡在思考不出正文"时
 # 心跳会一直来，requests 的 read timeout 永不触发 → 无限等。改为在
@@ -292,7 +297,14 @@ def build_payload(
         if parts:
             prompt = "\n\n".join(parts) + f"\n\n用户：{text}"
 
-    prompt, _trunc = truncate_text(prompt, char_budget)
+    # 固定预算与「窗口 × 比例」取小，两者都是上限
+    budget = char_budget
+    if window > 0:
+        try:
+            budget = min(budget, max(10_000, int(window * float(INPUT_WINDOW_RATIO))))
+        except Exception:
+            pass
+    prompt, _trunc = truncate_text(prompt, budget)
 
     atp = ws.agent_task_param(ident.device_id)
     client_option = ws.client_option(ident.device_id)

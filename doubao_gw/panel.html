@@ -116,6 +116,7 @@ label b{color:var(--fg);font-weight:600}
       <h2>账号池</h2><p class="sub">粘性会话按 conversation_id 绑定；风控命中只冷却不停用</p>
       <div class="toolbar">
         <button onclick="refreshCdp()">从客户端刷新凭据 (CDP)</button>
+        <button onclick="importDisk()">从客户端磁盘导入（无需客户端运行）</button>
         <button class="alt" onclick="resetLimits()">清除冷却 / 风控</button>
         <span class="sp"></span>
         <span class="hint" id="accCount"></span>
@@ -256,6 +257,9 @@ label b{color:var(--fg);font-weight:600}
           <input id="s_min_interval" type="number" step="0.5" min="0">
           <label><b>风控最大自动重试次数</b>（0-10）</label>
           <input id="s_verify_max_retries" type="number" min="0" max="10">
+          <label><b>输入预算占模型窗口比例</b>（0.1-1.0，默认 0.6：300k 窗口 → 180k 字符，
+            256k 窗口 → 153k。与上面的固定预算取小，是 710020202 的实测安全线）</label>
+          <input id="s_input_window_ratio" type="number" min="0.1" max="1" step="0.05">
           <label><b>输入字符预算</b>（超限自动「保头保尾」截断；上游仍报
             710020202 时自动降预算重发。豆包单请求有硬上限：10 万字符实测可用、
             24 万实测必炸。默认 180000）</label>
@@ -393,6 +397,19 @@ async function refreshCdp() {
   const j = await api("/admin/accounts/refresh", {method:"POST", body:"{}"});
   alert(j.ok ? `已刷新：${j.device_id}（${j.cookies} Cookie）` : "失败：" + (j.error?.message || ""));
   loadAccounts();
+}
+
+/* 从豆包客户端磁盘直接解密 Cookie：客户端可以完全关闭（仅 Windows 网关有效） */
+async function importDisk() {
+  try {
+    const j = await api("/admin/accounts/import-disk", {method:"POST", body:"{}"});
+    if (j.ok) {
+      alert(`已导入 ${j.cookies} 条 Cookie（sessionid ${j.sessionid ? "有" : "缺"}）—— 客户端现在可以关闭`);
+      loadAccounts();
+    } else {
+      alert("导入失败：" + (j.error || "未知") + (j.hint ? " · " + j.hint : ""));
+    }
+  } catch (e) { alert("导入异常：" + e.message); }
 }
 
 /* ---------------- 登录 ---------------- */
@@ -554,6 +571,7 @@ const SET_FIELDS = {
   min_interval: "s_min_interval", verify_max_retries: "s_verify_max_retries",
   admin_loopback_only: "s_admin_loopback_only",
   input_char_budget: "s_input_char_budget",
+  input_window_ratio: "s_input_window_ratio",
 };
 async function loadSettings() {
   const j = await api("/admin/settings");
@@ -574,7 +592,7 @@ async function saveSettings() {
     const el = $(id); if (!el) continue;
     let v = el.value;
     if (["ephemeral","checkin_enabled","admin_loopback_only"].includes(k)) v = v === "1";
-    else if (["default_reasoning_effort","verify_max_retries","input_char_budget"].includes(k)) v = Number(v);
+    else if (["default_reasoning_effort","verify_max_retries","input_char_budget","input_window_ratio"].includes(k)) v = Number(v);
     else if (k === "min_interval") v = Number(v);
     else if (k === "checkin_hours") v = v.split(",").map(x => x.trim()).filter(Boolean);
     updates[k] = v;

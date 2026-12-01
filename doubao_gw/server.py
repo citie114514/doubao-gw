@@ -321,6 +321,8 @@ class Handler(BaseHTTPRequestHandler):
             return self._admin_models_refresh()
         if p == "/admin/accounts/refresh":
             return self._admin_refresh()
+        if p == "/admin/accounts/import-disk":
+            return self._admin_import_disk()
         if p == "/admin/accounts":
             return self._admin_add()
         if p == "/admin/accounts/disable":
@@ -608,6 +610,50 @@ class Handler(BaseHTTPRequestHandler):
         return self._json({"ok": True, "name": name,
                            "device_id": ident.device_id,
                            "cookies": len(ident.cookies)})
+
+    def _admin_import_disk(self) -> None:
+        """从**豆包客户端磁盘**直接解密 Cookie 导入（不需要客户端开着调试口）。
+
+        仅 Windows 可用：依赖 DPAPI。容器里跑会给明确提示而不是 500。
+        与 /admin/accounts/refresh（CDP 采集）互补：
+          * CDP 采集要求客户端此刻开着
+          * 磁盘解密只要客户端**曾经**登录过，之后可以完全关闭
+        """
+        if not self._admin_guard():
+            return
+        try:
+            from .cookie_store import collect as collect_from_disk
+        except Exception as e:
+            return self._json({"ok": False, "error": f"cookie_store 不可用：{e}"})
+        try:
+            ident = collect_from_disk()
+        except Exception as e:
+            return self._json({
+                "ok": False,
+                "error": f"读取客户端 Cookie 失败：{e}",
+                "hint": "依赖 Windows DPAPI，需在装有豆包客户端的机器上运行网关",
+            })
+        if ident is None or not ident.cookies:
+            return self._json({"ok": False, "error": "没有解出任何 Cookie"})
+
+        pool = self.server.pool  # type: ignore[attr-defined]
+        name = (self._body() or {}).get("name") or "default"
+        old = pool.get(name)
+        from .protocol import Workspace
+        pool.add(Account(name=name, identity=ident,
+                         workspace=old.workspace if old else Workspace()))
+        try:
+            pool.save()
+        except Exception:
+            pass
+        return self._json({
+            "ok": True,
+            "name": name,
+            "cookies": len(ident.cookies),
+            "device_id": ident.device_id,
+            "sessionid": bool(ident.cookies.get("sessionid")),
+            "note": "已从客户端磁盘导入，之后客户端可以完全关闭",
+        })
 
     def _admin_add(self) -> None:
         if not self._admin_guard():
