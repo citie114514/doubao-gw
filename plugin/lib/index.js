@@ -21,6 +21,15 @@ import { PiAiAdapter } from "@deepseek-ai/dsh-llm-pi-ai";
 
 export const name = "dsh-connect-doubao";
 
+/**
+ * 唯一的硬依赖：llm。
+ *
+ * Cordis 会扣住 fiber 里没声明的服务；只有 llm 是缺了就完全不成立的，
+ * webServer / settings 一律走嵌套 `ctx.inject`，缺席时对应能力降级，
+ * provider 本身照常可用（同 dsh-connect-autoclaw 的做法）。
+ */
+export const inject = ["llm"];
+
 const PROVIDER_ID = "doubao";
 const PROVIDER_NAME = "豆包";
 const DEFAULT_GATEWAY = "http://127.0.0.1:7865";
@@ -190,6 +199,20 @@ export function apply(ctx, config = {}) {
 
   const handle = ctx.llm.registerAdapter([PROVIDER_ID], adapter);
 
+  // 让 provider 出现在宿主设置界面（缺失时静默降级，不影响对话）
+  try {
+    ctx.llm.registerConfigurableProviders?.([
+      {
+        provider: PROVIDER_ID,
+        displayName: PROVIDER_NAME,
+        settingsNs,
+        settingsPath: [],
+      },
+    ]);
+  } catch (err) {
+    ctx.logger?.warn?.(`dsh-connect-doubao: registerConfigurableProviders 跳过 — ${err?.message ?? err}`);
+  }
+
   /** 重新拉目录并重建 provider/profile（不动 adapter 本身）。 */
   const refresh = async () => {
     try {
@@ -235,44 +258,81 @@ export function apply(ctx, config = {}) {
 
   // ---------------------------------------------------------------- HTTP 路由
   //
-  // 只读状态 + 手动刷新 + 转发签到。全部 loopback-only（写操作会消耗额度）。
+  // 走官方 webServer 服务（ctx.inject(['webServer']) + register({kind:'prefix'})），
+  // 与 dsh-connect-autoclaw / dsh-connect-trae / dsh-connect-qoder 同一套约定。
+  // ⚠ 早先写成 ctx.server?.route?.(…) 是错的：DSH 没有 server 服务，
+  // 可选链 + try/catch 让注册静默失败 —— 面板永远 404 却毫无报错。
   const routes = [];
-  const route = (method, path, handler) => {
-    try {
-      const dispose = ctx.server?.route?.(method, path, handler);
-      if (dispose) routes.push(dispose);
-    } catch (err) {
-      ctx.logger?.warn?.(`dsh-connect-doubao: 路由 ${path} 注册失败 — ${err?.message ?? err}`);
-    }
+
+  const sendJson = (res, status, payload) => {
+    const body = JSON.stringify(payload);
+    res.writeHead?.(status, {
+      "content-type": "application/json; charset=utf-8",
+      "cache-control": "no-store",
+      "content-length": Buffer.byteLength(body),
+    });
+    res.end?.(body);
   };
 
-  route("GET", "/plugins/dsh-connect-doubao/status", async (req, res) => {
-    res.setHeader?.("content-type", "application/json; charset=utf-8");
-    res.end?.(
-      JSON.stringify({
-        gateway: baseUrl,
-        reachable,
-        models: catalog.length,
-        provider: PROVIDER_ID,
-      }),
-    );
-  });
-
-  route("POST", "/plugins/dsh-connect-doubao/refresh", async (req, res) => {
-    const r = await refresh();
-    res.setHeader?.("content-type", "application/json; charset=utf-8");
-    res.end?.(JSON.stringify(r));
-  });
-
-  route("GET", "/plugins/dsh-connect-doubao/checkin", async (req, res) => {
-    res.setHeader?.("content-type", "application/json; charset=utf-8");
-    try {
-      const data = await gatewayGet(baseUrl, "/admin/checkin", 20000);
-      res.end?.(JSON.stringify(data));
-    } catch (err) {
-      res.end?.(JSON.stringify({ ok: false, error: String(err?.message ?? err) }));
-    }
-  });
+  if (typeof ctx.inject === "function") {
+    ctx.inject(["webServer"], (scoped) => {
+      try {
+        const dispose = scoped.webServer.register({
+          kind: "prefix",
+          path: "/api/doubao",
+          handler: async (req, res) => {
+            const url = new URL(req.url ?? "/", "http://127.0.0.1");
+            const action = url.pathname
+              .replace(/^\/api\/doubao\/?/u, "")
+              .replace(/\/+$/u, "");
+            const method = (req.method ?? "GET").toUpperCase();
+            try {
+              if (action === "" || action === "status") {
+                return sendJson(res, 200, {
+                  gateway: baseUrl,
+                  reachable,
+                  provider: PROVIDER_ID,
+                  models: catalog.length,
+                  modelList: catalog.map((m) => ({ id: m.id, contextWindow: m.contextWindow })),
+                });
+              }
+              if (action === "refresh" && method === "POST") {
+                return sendJson(res, 200, await refresh());
+              }
+              if (action === "models") {
+                if (catalog.length === 0) await refresh();
+                return sendJson(res, 200, { data: catalog });
+              }
+              // 以下直接透传网关 admin 接口（只读为主，签到会消耗额度）
+              const passthrough = {
+                pool: "/admin/status",
+                logs: "/admin/logs",
+                checkin: "/admin/checkin",
+                settings: "/admin/settings",
+                stats: "/admin/stats",
+              };
+              const target = passthrough[action];
+              if (target !== undefined) {
+                try {
+                  return sendJson(res, 200, await gatewayGet(baseUrl, target, 20000));
+                } catch (err) {
+                  return sendJson(res, 200, { ok: false, error: String(err?.message ?? err) });
+                }
+              }
+              return sendJson(res, 404, { error: `未知操作 ${action}` });
+            } catch (err) {
+              return sendJson(res, 500, { error: String(err?.message ?? err) });
+            }
+          },
+        });
+        if (dispose) routes.push(dispose);
+      } catch (err) {
+        ctx.logger?.warn?.(`dsh-connect-doubao: webServer 路由注册失败 — ${err?.message ?? err}`);
+      }
+    });
+  } else {
+    ctx.logger?.warn?.("dsh-connect-doubao: 当前宿主没有 ctx.inject，跳过 HTTP 路由");
+  }
 
   // 卸载清理
   try {

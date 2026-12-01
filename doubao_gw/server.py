@@ -109,6 +109,47 @@ def resolve_effort(model: str, body: dict[str, Any]) -> str:
 # ---------------------------------------------------------------- Handler
 
 
+# 下游 SSE 心跳间隔：上游静默超过该秒数就给客户端发一行 `: ping` 注释帧。
+# 为什么必须有（参考 yyydsz/doubao2api 的 heartbeat_seconds）：
+#   工作模式首字可能十几秒，中间层（nginx / Clash / 移动网络）会把「长时间无数据」
+#   判成超时直接掐链，客户端表现就是「一直不动」。注释帧不影响任何 SSE 解析器。
+STREAM_PING_INTERVAL = 15.0
+
+
+def with_heartbeat(gen, ping):
+    """把生成器包一层：超时无产出时调用 ping()，其余原样透传。"""
+    import queue
+    import threading
+
+    q: queue.Queue = queue.Queue(maxsize=1024)
+    _END = object()
+
+    def work() -> None:
+        try:
+            for item in gen:
+                q.put(item)
+        except BaseException as e:  # noqa: BLE001 - 原样抛回主线程
+            q.put(e)
+        finally:
+            q.put(_END)
+
+    threading.Thread(target=work, daemon=True, name="doubao-stream").start()
+    while True:
+        try:
+            item = q.get(timeout=STREAM_PING_INTERVAL)
+        except queue.Empty:
+            try:
+                ping()
+            except Exception:
+                return
+            continue
+        if item is _END:
+            return
+        if isinstance(item, BaseException):
+            raise item
+        yield item
+
+
 class Handler(BaseHTTPRequestHandler):
     server_version = "doubao-gw/2.0"
     protocol_version = "HTTP/1.1"
@@ -809,8 +850,11 @@ class Handler(BaseHTTPRequestHandler):
                 raw(A.anthropic_message_start(cid, model,
                                               max(1, int(len(text) / 1.7))))
 
-            for chunk in client.stream(text, model, conversation_id=conv_in,
-                                       effort=req.effort, history=None):
+            for chunk in with_heartbeat(
+                client.stream(text, model, conversation_id=conv_in,
+                              effort=req.effort, history=None),
+                lambda: raw(b": ping\n\n"),
+            ):
                 if chunk.kind == "conv" and chunk.conversation_id:
                     conv = chunk.conversation_id
                     if not EPHEMERAL:
