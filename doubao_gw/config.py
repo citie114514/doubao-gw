@@ -46,6 +46,8 @@ _DEFAULTS: dict[str, Any] = {
     "input_char_budget": int(os.environ.get("DOUBAO_INPUT_CHAR_BUDGET", "180000")),
     # 输入预算还会与「模型窗口 × 该比例」取小（0.6 实测安全线）
     "input_window_ratio": float(os.environ.get("DOUBAO_INPUT_WINDOW_RATIO", "0.6")),
+    # 全池冷却时最多等多久再放弃（单账号体验：等 15s 比直接报错好；0 = 不等待）
+    "cooldown_max_wait": float(os.environ.get("DOUBAO_COOLDOWN_MAX_WAIT", "60")),
     # device_mode: independent = 用稳定随机设备号（不依赖桌面客户端，实测快且稳）
     #              client      = 沿用客户端采集的 device_id（可支持本机 agent 执行）
     "device_mode": os.environ.get("DOUBAO_DEVICE_MODE", "independent"),
@@ -62,6 +64,7 @@ HOT_KEYS = {
     "prompt_file", "ephemeral", "checkin_enabled", "checkin_hours",
     "checkin_scene", "min_interval", "admin_loopback_only", "verify_max_retries",
     "input_char_budget", "input_window_ratio", "device_mode",
+    "cooldown_max_wait",
 }
 
 EFFORT_MIN, EFFORT_MAX = 0, 5
@@ -152,6 +155,8 @@ class Config:
                     v = "client" if str(v) == "client" else "independent"
                 elif k == "input_window_ratio":
                     v = max(0.1, min(1.0, float(v or 0.6)))
+                elif k == "cooldown_max_wait":
+                    v = max(0.0, min(300.0, float(v or 60)))
                 self._values[k] = v
 
             DATA_DIR.mkdir(parents=True, exist_ok=True)

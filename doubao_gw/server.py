@@ -790,7 +790,9 @@ class Handler(BaseHTTPRequestHandler):
         t0 = time.time()
 
         try:
-            acct = pool.pick(req.conversation_id)
+            # 单账号最需要：冷却时等一会儿而不是立刻 503
+            acct = pool.pick_wait(req.conversation_id,
+                                  max_wait=float(CFG.get('cooldown_max_wait', 60)))
             client = pool.client(acct)
         except DoubaoError as e:
             if anthropic:

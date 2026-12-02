@@ -162,6 +162,34 @@ class Pool:
                 f"最早恢复：{int(best.cooldown_until - time.time())}s 后"
             )
 
+    def pick_wait(self, conversation_id: str = "",
+                  max_wait: float = 60.0) -> Account:
+        """pick 的等待版：全池冷却时等到最早恢复再返回。
+
+        为什么需要（单账号场景最明显）：
+          pick 在全部账号冷却时会返回「冷却最早结束」的那个并允许试一次，
+          但试了照样被上游拒 —— 客户端看到的就是失败。
+          唯一账号进 15 秒冷却时，等 15 秒再发几乎无感（只是慢一点），
+          比直接报错好得多。
+
+        max_wait 是上限：等不起就如实抛，让调用方回 503（附恢复时间）。
+        """
+        deadline = time.time() + max(0.0, float(max_wait))
+        while True:
+            acct = self.pick(conversation_id)   # 全 disabled 时在这里抛
+            if acct.available():
+                return acct
+            wait = acct.cooldown_until - time.time()
+            if wait <= 0:
+                return acct
+            if time.time() + wait > deadline:
+                raise DoubaoError(
+                    "所有账号均在冷却中。"
+                    f"最早恢复：{int(wait)}s 后（超过本次等待上限 {int(max_wait)}s）"
+                )
+            # 分段睡，便于以后加取消信号
+            time.sleep(min(wait, 2.0))
+
     def bind(self, conversation_id: str, name: str) -> None:
         if not conversation_id:
             return
